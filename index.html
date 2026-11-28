@@ -2014,7 +2014,10 @@
     if (!d && !window.__inClaude) d = webDictation();
     dict = d;
     setStatus("stMic", !!d, d ? "Mikrofonas: paruoštas, spausk raudoną mygtuką" : "Mikrofonas: šiame lange neveikia, rašyk tekstu");
-    if (!d) { if (window.__inClaude) micBtn.hidden = false; return; }
+    if (!d) {
+      if (window.__inClaude) { micBtn.hidden = false; input.placeholder = "Spausk 🎤 klaviatūroje ir kalbėk, išsiųsiu pats"; }
+      return;
+    }
     micBtn.hidden = false;
     var settled = "";
     d.onPartial(function (e) {
@@ -2062,7 +2065,7 @@
   }
 
   /* on a phone the status list is hidden, so a mic failure is said in the conversation, with what to do instead */
-  var KEYBOARD_TIP = " Kol kas gali kalbėti per telefono klaviatūrą: paspausk teksto laukelį, klaviatūroje spausk mikrofoną 🎤 (jis supranta lietuviškai), o baigęs spausk siųsti.";
+  var KEYBOARD_TIP = " Kalbėk per telefono klaviatūrą: paspausk teksto laukelį, klaviatūroje spausk mikrofoną 🎤 (jis supranta lietuviškai) ir kalbėk. Kai nutilsi, išsiųsiu pats.";
   var micToldOnce = {};
   function micTrouble(code) {
     if (micToldOnce[code]) return;
@@ -3678,12 +3681,16 @@
 
   /* text dictated with the keyboard's or the system's microphone is sent after a pause */
   var typeT = null;
+  /* inside claude.ai without its own dictation he is spoken to through the phone keyboard's microphone:
+     then a pause sends what was said, as the mic would */
+  function keyboardVoice() { return !!window.__inClaude && !dict; }
   input.addEventListener("input", function () {
     lastActivity = Date.now();
     clearTimeout(typeT);
-    if (!settings.handsfree || listening) return;
+    if (!(settings.handsfree || keyboardVoice()) || listening) return;
     typeT = setTimeout(function () {
-      if (settings.handsfree && !listening && !busy && input.value.trim()) ask(input.value.trim());
+      /* while he is still answering, ask() keeps it in line and answers right after */
+      if ((settings.handsfree || keyboardVoice()) && !listening && input.value.trim()) ask(input.value.trim());
     }, 2500);
   });
 
