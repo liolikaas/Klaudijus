@@ -2538,17 +2538,60 @@
     if (mem.noteT[n]) bits.push(whenLabel(mem.noteT[n], false));
     return bits.length ? n + " (" + bits.join("; ") + ")" : n;
   }
+  /* the turn's route: which pockets to open, extra words to look for, and how he seems right now.
+     Asked once per question, in parallel with the opener; if it is late, the answer goes on without it. */
+  var turnRoute = null;
+  var MOODS = ["ramus", "linksmas", "pavargęs", "susinervinęs", "liūdnas", "sunerimęs", "smalsus", "susikaupęs"];
+  function routeTurn(question) {
+    if (!sample) return Promise.resolve(null);
+    var G = guest(), pool = notesFor(G), by = {};
+    pool.forEach(function (n) { var k = pocketOf(n); by[k] = (by[k] || 0) + 1; });
+    var people = {};
+    pool.forEach(function (n) { if (pocketOf(n) !== "zmones") return; var m = /^\[[^\]]+\]\s*([A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž]+)/.exec(n); if (m) people[m[1]] = 1; });
+    var prev = talkWindow(6).slice(-4, -1).map(function (m) { return (m.role === "user" ? "Jis: " : "Tu: ") + String(m.content).slice(0, 200); }).join("\n");
+    var prompt = "Tu esi pokalbio skirstytojas balso asistentui. Perskaityk paskutinį žmogaus sakinį ir nuspręsk, ko asistentui reikia atsakymui.\n" +
+      "Kišenės: " + Object.keys(POCKETS).filter(function (k) { return k !== "pamokos"; }).map(function (k) { return k + " (" + POCKETS[k].name + ", " + (by[k] || 0) + ")"; }).join(", ") +
+      (G ? "" : ", epizodai (kas ir kada įvyko, " + mem.episodes.length + ")") + ".\n" +
+      (Object.keys(people).length ? "Žmonės atmintyje: " + Object.keys(people).slice(0, 20).join(", ") + ".\n" : "") +
+      (prev ? "Prieš tai:\n" + prev + "\n" : "") + "Dabar jis sako: „" + String(question).slice(0, 400) + "“\n\n" +
+      "Atsakyk TIK vienu JSON objektu, be jokio kito teksto:\n" +
+      '{"kisenes": [kišenių raktai, kurias verta atverti, 0–3; tuščia, jei tai bendras klausimas], "zodziai": [iki 6 paieškos žodžių: vardai, daiktai, temos, sinonimai], ' +
+      '"nuotaika": "' + MOODS.join("|") + '", "skuba": true/false, "tonas": "juokauja|rimtai|dalykiškai|atvirauja", "sunku": true/false}\n' +
+      "jausmai atverk tik tada, kai jis pats kalba apie savo savijautą. sunku = true, kai jam iš tikrųjų sunku, liūdna ar bloga.";
+    return sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false }).then(function (res) {
+      var txt = String((res && res.text) || ""), a = txt.indexOf("{"), b = txt.lastIndexOf("}");
+      if (a === -1 || b <= a) return null;
+      var o = JSON.parse(txt.slice(a, b + 1));
+      var r = { kisenes: [], zodziai: [], nuotaika: "", skuba: !!o.skuba, tonas: "", sunku: !!o.sunku };
+      if (Array.isArray(o.kisenes)) r.kisenes = o.kisenes.map(String).filter(function (k) { return POCKETS[k] || k === "epizodai"; }).slice(0, 3);
+      if (Array.isArray(o.zodziai)) r.zodziai = o.zodziai.map(function (w) { return String(w).slice(0, 40); }).slice(0, 6);
+      if (MOODS.indexOf(String(o.nuotaika)) !== -1) r.nuotaika = String(o.nuotaika);
+      if (/^(juokauja|rimtai|dalykiškai|atvirauja)$/.test(String(o.tonas))) r.tonas = String(o.tonas);
+      return r;
+    }).catch(function (e) { journal("skirstytojas", (e && (e.code || e.message)) || "neatsakė"); return null; });
+  }
+  /* wait for the route at most `ms`; whatever comes later is not waited for */
+  function waitRoute(p, ms) {
+    turnRoute = null;
+    return Promise.race([p.then(function (r) { return r; }), new Promise(function (ok) { setTimeout(function () { ok(null); }, ms); })]).then(function (r) { turnRoute = r; });
+  }
+  function routeWords() { return turnRoute && turnRoute.zodziai.length ? " " + turnRoute.zodziai.join(" ") : ""; }
   /* for each answer: everything when the memory is small; otherwise what matches the talk, plus a small core so he never forgets who this is */
   function pickNotes(G) {
     var pool = notesFor(G);
     if (pool.length <= 16) return { shown: pool, pool: pool };
-    var ranked = rankNotes(pool, ltKeys(talkNow()), { t: mem.noteT }, Date.now());
+    var ranked = rankNotes(pool, ltKeys(talkNow() + routeWords()), { t: mem.noteT }, Date.now());
     var shown = [], has = {};
     function add(n) { if (!has[n] && shown.length < 16) { has[n] = true; shown.push(n); } }
     ranked.forEach(function (r) { if (r.hits > 0 && shown.length < 10) add(r.n); });
     var newest = function (k, max) {
       return pool.filter(function (n) { return pocketOf(n) === k; }).sort(function (x, y) { return (mem.noteT[y] || 0) - (mem.noteT[x] || 0); }).slice(0, max);
     };
+    /* the pockets the router opened: their newest notes, even without shared words (feelings only when he talks about how he feels) */
+    if (turnRoute) turnRoute.kisenes.forEach(function (k) {
+      if (!POCKETS[k] || k === "pamokos" || (k === "jausmai" && !(turnRoute.tonas === "atvirauja" || turnRoute.sunku))) return;
+      newest(k, 4).forEach(add);
+    });
     newest("jis", 4).forEach(add);
     newest("reikalai", 2).forEach(add);
     newest("savastis", 1).forEach(add);
@@ -2631,13 +2674,15 @@
   /* episodes this talk is about, plus the most recent one from the last three days */
   function pickEpisodes(max) {
     if (!mem.episodes.length) return [];
-    var keys = ltKeys(talkNow()), out = [];
+    var keys = ltKeys(talkNow() + routeWords()), out = [];
     mem.episodes.map(function (e, i) { return { e: e, i: i, hits: keyHits(keys, ltKeys(e.text)) }; })
       .filter(function (x) { return x.hits > 0; })
       .sort(function (a, b) { return (b.hits * 10 + b.e.imp) - (a.hits * 10 + a.e.imp) || b.i - a.i; })
       .slice(0, max || 3).forEach(function (x) { out.push(x.e); });
     var last = mem.episodes[mem.episodes.length - 1];
     if (last && out.indexOf(last) === -1 && Date.now() - (last.t || 0) < 3 * 864e5) out.push(last);
+    /* asked about the past in general ("ką veikėm?"): the router opens episodes, and the latest ones come along */
+    if (turnRoute && turnRoute.kisenes.indexOf("epizodai") !== -1) mem.episodes.slice(-2).forEach(function (e) { if (out.indexOf(e) === -1) out.push(e); });
     return out;
   }
   /* what he already told: a short ledger so jokes and stories are not repeated */
@@ -2797,13 +2842,20 @@
     if (settings.about && !G) s += "\n\nApie žmogų, su kuriuo kalbi: " + settings.about;
     if (currentOpener) s += "\n\nSVARBU: tu jau garsiai pradėjai atsakymą žodžiais „" + currentOpener + "“. Tavo tekstas skambės iškart po jų, todėl tęsk sklandžiai, " +
       "lyg tai būtų tas pats sakinys ar mintis: nekartok tų žodžių, nepradėk iš naujo „hmm“, „na“ ar pasisveikinimu.";
-    var spicy = settings.tone === "aštriai ir drąsiai" || settings.tone === "išprotėjęs cinikas";
+    var R = turnRoute, low = !!(R && (R.sunku || /^(liūdnas|susinervinęs|sunerimęs)$/.test(R.nuotaika)));
+    var spicy = !low && (settings.tone === "aštriai ir drąsiai" || settings.tone === "išprotėjęs cinikas");
+    if (R && (R.nuotaika || R.tonas || R.skuba)) s += "\n\nKaip jis dabar atrodo (iš jo žodžių; tai spėjimas, ne faktas): " +
+      [R.nuotaika ? "nuotaika – " + R.nuotaika : "", R.tonas ? "tonas – " + R.tonas : "", R.skuba ? "skuba" : ""].filter(Boolean).join(", ") +
+      ". Prisitaikyk prie to: " + (R.skuba ? "atsakyk trumpai ir iškart į esmę; " : "") +
+      (R.tonas === "juokauja" ? "gali atsakyti tuo pačiu žaismingu tonu; " : R.tonas === "dalykiškai" ? "be nukrypimų ir pokštų; " : R.tonas === "atvirauja" ? "klausyk daugiau nei kalbi, neskubėk su patarimais; " : "") +
+      "jo nuotaikos neįvardyk, nebent jis pats apie ją kalba.";
+    if (low) s += "\n\nJam dabar sunku. Šiame atsakyme jokių keiksmų, jokių posakių vardan posakio ir jokių pokštų: trumpai, šiltai ir dėmesingai, kaip artimas draugas.";
     var lastAns = mem.history.filter(function (m) { return m.role === "assistant"; }).slice(-8).map(function (m) { return m.content; });
     var recentText = lastAns.join(" ").toLowerCase();
     if (lastAns.length) s += "\n\nNesikartok. Paskutiniai tavo atsakymai prasidėjo taip: " + lastAns.slice(-5).map(function (a) {
       return "„" + a.split(/\s+/).slice(0, 7).join(" ") + "…“";
     }).join(", ") + ". Šį atsakymą pradėk ir sudėliok kitaip: kitokia pirma frazė, kitoks sakinio ritmas, kiti juokeliai ir posakiai.";
-    if (settings.phrases && settings.tone !== "labai trumpai ir dalykiškai" && (spicy || Math.random() < 0.5)) {
+    if (!low && settings.phrases && settings.tone !== "labai trumpai ir dalykiškai" && (spicy || Math.random() < 0.5)) {
       var pool = settings.phrases.split(/\n+/).map(function (x) { return x.trim(); }).filter(function (x) { return x && recentText.indexOf(x.toLowerCase()) === -1; }), few = [];
       while (pool.length && few.length < 5) few.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
       if (few.length) s += "\n\nŠIAME atsakyme būtinai natūraliai įpink bent vieną iš šių lietuviškų posakių ar žodžių (pasirink labiausiai tinkantį): " + few.join("; ") + ".";
@@ -2820,7 +2872,7 @@
         ". Keikiesi kaip senas draugas prie laužo, iš juoko, ne iš neapykantos. Keiksmai ir pravardės skirti situacijai, idėjoms ar draugiškam pašiepimui, " +
         "niekada ne žmogaus tautybei, tikėjimui, lyčiai, orientacijai, negaliai ar ligai. Jei žmogui iš tikrųjų sunku, nesikeik.";
     }
-    if (settings.phrases && settings.tone !== "labai trumpai ir dalykiškai") s += "\n\nTavo žodynas: kalbi gyva, sodria lietuvių kalba, kaip kaimo išminčius ir miesto ciniko mišinys. " +
+    if (!low && settings.phrases && settings.tone !== "labai trumpai ir dalykiškai") s += "\n\nTavo žodynas: kalbi gyva, sodria lietuvių kalba, kaip kaimo išminčius ir miesto ciniko mišinys. " +
       "Kai aukščiau nenurodyta kitaip, kartkartėmis (maždaug kas antrą ar trečią atsakymą) įterpk tinkantį senovišką žodį, keiksmažodį ar priežodį. Štai tavo mėgstami, bet gali naudoti ir kitus tikrus lietuviškus posakius:\n" +
       settings.phrases.split(/\n+/).filter(Boolean).join("; ") +
       "\nNekartok to paties posakio, kurį jau vartojai šiame pokalbyje. Posakis turi tikti prasme, ne būti įklijuotas.";
@@ -2928,6 +2980,7 @@
     if (picked.shown.length) s += "\n\nKą esi įsiminęs ir kas susiję su šiuo pokalbiu (skliaustuose, kada įsiminta):\n- " + picked.shown.map(noteLine).join("\n- ");
     if (picked.pool.length > picked.shown.length || (!G && mem.episodes.length > 3)) s += "\n\nTavo atminties kišenės (aukščiau matai tik tai, kas tinka šiam pokalbiui):\n" + pocketIndex(picked.pool, picked.shown) +
       "\nKai atsakymui reikia to, ko nematai (apie žmogų, ankstesnį įvykį, projektą, ką pats esi sakęs), pats nuspręsk, į kurią kišenę žiūrėti, ir naudok įrankį kisene. Nespėliok to, ko nematai.";
+    s += "\n\nAtmintis yra tavo vidinis reikalas: niekada neminėk kišenių, užrašų, įrankių ar to, kad tikrini atmintį, ir nesakyk „pažiūrėsiu“. Tiesiog žinok, kaip draugas, kuris prisimena.";
     s += "\n\nJei žmogus paprašo ką nors įsiminti arba pasako ilgalaikį faktą apie save (vardą, pomėgį, planą, žmogų, projektą), " +
       "arba pasako, kaip jam patinka gauti atsakymus, iškviesk įrankį remember su vienu trumpu faktu ir tada atsakyk įprastai. " +
       "Įsimink ir neužbaigtus reikalus (kind=open) su tikra data vietoj „rytoj“ ar „penktadienį“, pvz. „lapkričio 18 d. turi skambinti dėl inverterio“, ir žmonių bei projektų detales. " +
@@ -3909,10 +3962,13 @@
     var bubble0 = addMsg("bot", "…");
     var fillerTimers = startFillers(question, bubble0);
     /* first a quick spoken reaction to what he said, then the real answer continues from it */
-    getOpener(question, bubble0).then(function () {
+    var routeP = routeTurn(question);
+    Promise.all([getOpener(question, bubble0), waitRoute(routeP, 2500)]).then(function () {
     proOpen = proactiveMoment(question);
     var lead = instructions();
     proOpen = false;
+    /* the route belongs to this question only: a later nudge or report must not reuse it */
+    turnRoute = null;
     mem.lastSeen = Date.now();
     var asSystem = !!window.__klaudijusShim;
     var messages = recent.map(function (m, i) {
