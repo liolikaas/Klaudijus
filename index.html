@@ -2010,10 +2010,11 @@
 
   ready("dictation").then(function (d) {
     var own = !!d;
-    if (!d) d = webDictation();
+    /* inside claude.ai the page has no microphone of its own, so the browser's speech fallback cannot work there */
+    if (!d && !window.__inClaude) d = webDictation();
     dict = d;
     setStatus("stMic", !!d, d ? "Mikrofonas: paruoštas, spausk raudoną mygtuką" : "Mikrofonas: šiame lange neveikia, rašyk tekstu");
-    if (!d) return;
+    if (!d) { if (window.__inClaude) micBtn.hidden = false; return; }
     micBtn.hidden = false;
     var settled = "";
     d.onPartial(function (e) {
@@ -2043,6 +2044,7 @@
         if (state === "listening") setState("idle");
         if (dropDictation) { dropDictation = false; heardAlts = []; }
         else if (input.value.trim()) { var hv = input.value.trim(), ha = heardAlts; heardAlts = []; ask(hv, ha); }
+        else if (e.reason && /^(unavailable|not_granted|upstream_error|rate_limited)$/.test(e.reason)) { setStatus("stMic", false, "Mikrofonas: " + e.reason); micTrouble(e.reason); }
         else setStatus("stMic", false, "Mikrofonas: nieko neišgirdau" + (e.reason ? " (" + e.reason + ")" : "") +
           ". Patikrink, ar naršyklėje pasirinktas tinkamas mikrofonas ir ar jis neužtildytas");
       } else {
@@ -2059,6 +2061,19 @@
     try { if (webSpeech) webSpeech.cancel(); } catch (e) {}
   }
 
+  /* on a phone the status list is hidden, so a mic failure is said in the conversation, with what to do instead */
+  var KEYBOARD_TIP = " Kol kas gali kalbėti per telefono klaviatūrą: paspausk teksto laukelį, klaviatūroje spausk mikrofoną 🎤 (jis supranta lietuviškai), o baigęs spausk siųsti.";
+  var micToldOnce = {};
+  function micTrouble(code) {
+    if (micToldOnce[code]) return;
+    micToldOnce[code] = true;
+    var why = code === "unavailable" ? "Šiame lange balso atpažinimas mano kalba neveikia (claude.ai jo nesiūlo tavo naršyklės kalbai)." :
+      code === "not_granted" ? "Mikrofonas šiam puslapiui neleistas (naršyklėje arba claude.ai leidimuose)." :
+      code === "no_gesture" ? "Mikrofonas neįsijungė: paspausk mikrofono mygtuką dar kartą." :
+      code === "rate_limited" ? "Mikrofonas dabar užimtas, pabandyk po kelių sekundžių." :
+      "Mikrofonas neįsijungė (" + (code || "klaida") + ").";
+    addMsg("note", why + (code === "no_gesture" || code === "rate_limited" ? "" : KEYBOARD_TIP));
+  }
   function startListening(auto) {
     if (!dict || listening) return;
     if (!auto) stopSpeaking();
@@ -2069,9 +2084,10 @@
       if (err && err.code === "not_granted") {
         micBtn.hidden = true; dict = null;
         setStatus("stMic", false, "Mikrofonas: šiame lange neveikia, rašyk tekstu");
-        addMsg("note", "Mikrofonas neleistas. Klausimą gali parašyti.");
+        micTrouble("not_granted");
       } else if (!auto) {
         setStatus("stMic", false, "Mikrofonas: nepavyko įjungti (" + ((err && err.code) || "klaida") + ")");
+        if (!(err && (err.code === "stopped" || err.code === "dismissed"))) micTrouble(err && err.code);
       } else if (auto && !autoBlocked) {
         autoBlocked = true;
         addMsg("note", "Naršyklė neleido man pačiam įjungti mikrofono. Paspausk mikrofoną, kai norėsi kalbėti.");
@@ -2080,7 +2096,7 @@
   }
 
   micBtn.addEventListener("click", function () {
-    if (!dict) return;
+    if (!dict) { micToldOnce = {}; micTrouble(window.__inClaude ? "unavailable" : "not_granted"); return; }
     if (listening) { dict.stop().catch(noop); return; }
     startListening(false);
   });
