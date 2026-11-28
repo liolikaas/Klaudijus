@@ -584,6 +584,9 @@
    but backed by your own API keys. Keys stay in this browser's localStorage. */
 (function () {
   "use strict";
+  /* inside claude.ai the viewer already provides window.claude (brain, voice, mic, private storage) on the person's own
+     Claude account, with no API keys: then this bridge steps aside entirely */
+  if (window.claude && typeof window.claude.use === "function") { window.__inClaude = true; return; }
   var CFG_KEY = "klaudijus.cfg";
   var K = {
     anKey: "", anModel: "claude-haiku-5-5",
@@ -1917,7 +1920,20 @@
   }
 
   ready("sample").then(function (s) {
+    /* inside claude.ai: keep only the options its sample() knows (no system slot there: the instructions already ride in the first turn) */
+    if (s && window.__inClaude) {
+      var rawSample = s;
+      s = function (input, o) {
+        var c = {};
+        Object.keys(o || {}).forEach(function (k) { if (o[k] !== undefined && k !== "system" && k !== "maxTokens" && k !== "fast") c[k] = o[k]; });
+        return rawSample(input, c);
+      };
+      if (rawSample.limits) s.limits = rawSample.limits.bind(rawSample);
+      if (rawSample.json) s.json = rawSample.json.bind(rawSample);
+    }
     sample = s;
+    /* some views cannot run page tools: then he talks without them instead of failing every answer */
+    if (s && typeof s.limits === "function") s.limits().then(function (l) { if (l && !l.tools) window.__noTools = true; }, noop);
     setStatus("stBrain", !!s, s ? "Asistentas: prisijungęs" : "Asistentas: nepasiekiamas");
     if (!s) addMsg("note", "Šiame lange asistentas nepasiekiamas. Atidaryk puslapį per claude.ai.");
   });
@@ -2160,7 +2176,7 @@
         resolve();
       }
       setTimeout(function () { finish(freshPick(set)); }, 1100);
-      sample([{ role: "user", content: prompt }], { fast: true, maxTokens: 80, cache: false }).then(function (res) {
+      sample([{ role: "user", content: prompt }], { fast: true, modelTier: "quick", maxTokens: 80, cache: false }).then(function (res) {
         var lines = String((res && res.text) || "").split(/\n+/).map(cleanLine).filter(function (l) { return l.length > 2; });
         if (lines[0] && lines[0].split(/\s+/).length <= 14) finish(lines[0], lines[1]);
       }).catch(function (e) {
@@ -3584,7 +3600,7 @@
       cache: false,
       system: asSystem ? lead : undefined,
       /* a guest gets no tools that change his memory beyond notes about themselves, and no hands on the computer */
-      tools: gNow ? [rememberTool, speakerTool, betTool].concat(settings.dayMood ? [moodShiftTool] : []) :
+      tools: window.__noTools ? undefined : gNow ? [rememberTool, speakerTool, betTool].concat(settings.dayMood ? [moodShiftTool] : []) :
         [rememberTool, forgetTool, speakerTool, betTool, goalTool, curiosityTool, museDoneTool, teachTool].concat(settings.dayMood ? [moodShiftTool] : [], window.__models ? [switchModelTool] : [],
         window.__bridge && window.__bridge.configured() ? [computerTool, computerStopTool] : []),
       onText: function (e) {
