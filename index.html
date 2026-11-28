@@ -528,6 +528,9 @@
       <button type="button" id="clearSelf" class="wide">Pradėti jo savivoką iš naujo</button>
 
       <button type="button" id="clearChat" class="wide">Išvalyti pokalbį</button>
+      <h3>Klaidų žurnalas</h3>
+      <p class="hint">Čia jis pats užsirašo, kas nepavyko ir kada. Pagal tai jį taisome tikslingai.</p>
+      <ul id="journalList"></ul>
       <p class="hint" id="syncNote">Tikrinu, kur saugoti duomenis…</p>
 
       <div class="panel-foot">
@@ -1498,10 +1501,10 @@
 
   /* ---------- settings and memory ---------- */
   var settings = { name: "Asistentas", tone: "draugiškai ir šiltai", about: "", voice: "buttery", rate: 1, handsfree: false, theme: "auto", ambient: true, voiceOn: true, narrate: true, user: "", rules: DEFAULT_RULES, phrases: DEFAULT_PHRASES, swears: DEFAULT_SWEARS, persona: DEFAULT_PERSONA, dayMood: true, nudge: "15", face: true, muse: true, chat: true, info: !narrow() };
-  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], salt: Math.floor(Math.random() * 1e9) };
+  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], salt: Math.floor(Math.random() * 1e9) };
   var LS = "asist.v2", touched = false;
   /* memory limits: notes he keeps word for word, unsummarized talk, facts waiting to be folded into the summary, questions he has already asked */
-  var NOTES_MAX = 40, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
+  var NOTES_MAX = 120, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
 
   function takeSettings(d) {
     if (!d) return;
@@ -1530,7 +1533,7 @@
   }
   function takeMem(d) {
     if (!d) return;
-    if (Array.isArray(d.notes)) mem.notes = d.notes.filter(function (n) { return typeof n === "string"; }).slice(-40);
+    if (Array.isArray(d.notes)) mem.notes = d.notes.filter(function (n) { return typeof n === "string"; }).slice(-NOTES_MAX);
     if (Array.isArray(d.history)) mem.history = d.history.filter(function (m) {
       return m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string";
     }).slice(-HISTORY_MAX);
@@ -1541,6 +1544,11 @@
     if (isObj(d.noteAsk)) mem.noteAsk = d.noteAsk;
     if (isObj(d.dateTold)) mem.dateTold = d.dateTold;
     if (Array.isArray(d.askedQ)) mem.askedQ = d.askedQ.filter(isStr).slice(-ASKED_MAX);
+    if (Array.isArray(d.journal)) mem.journal = d.journal.filter(function (x) { return x && typeof x.k === "string"; }).slice(-30);
+    if (typeof d.wipedAt === "number") mem.wipedAt = d.wipedAt;
+    if (Array.isArray(d.episodes)) mem.episodes = d.episodes.filter(function (x) { return x && typeof x.text === "string" && typeof x.d === "string"; }).slice(-200);
+    if (Array.isArray(d.told)) mem.told = d.told.filter(function (x) { return x && typeof x.g === "string"; }).slice(-40);
+    if (Array.isArray(d.past)) mem.past = d.past.filter(function (x) { return x && typeof x.text === "string"; }).slice(-60);
     if (typeof d.summaryAt === "number") mem.summaryAt = d.summaryAt;
     if (typeof d.lastSeen === "number") mem.lastSeen = d.lastSeen;
     if (typeof d.sinceTip === "number") mem.sinceTip = d.sinceTip;
@@ -1606,13 +1614,22 @@
         });
       }
     }
+    if (which === "memory" && lastMemBody && memWeight(mem) < 3 && memWeight(lastMemBody) >= 10 && !wipeWanted(mem)) {
+      /* a bug, not a wish: put the last good memory back instead of saving the loss */
+      journal("apsauga", "vos neįrašiau tuščios atminties ant pilnos; atkūriau paskutinę gerą");
+      takeMem(JSON.parse(JSON.stringify(lastMemBody)));
+      try { renderNotes(); renderTalk(); } catch (e) {}
+      try { localStorage.setItem(LS, JSON.stringify({ settings: settings, mem: mem })); } catch (e) {}
+      return;
+    }
     var ref = store[which];
     var body = JSON.parse(JSON.stringify(which === "settings" ? settings : mem));
     body._at = at;
     chain = chain.then(function () { return ref.set(body); }).then(function () {
       if (which === "memory") lastMemBody = body;
       if (warned) { warned = false; syncNote.textContent = "Nustatymai, atmintis ir pokalbis saugomi tavo paskyroje."; setStatus("stStore", true, "Atmintis: debesyje (sinchronizuota)"); }
-    }).catch(function () {
+    }).catch(function (e) {
+      journal("saugojimas", (which === "settings" ? "nustatymai" : "atmintis") + ": " + ((e && (e.code || e.message)) || "nepavyko"));
       if (warned) return;
       warned = true;
       setStatus("stStore", false, "Atmintis: debesis nepasiekiamas, saugau šiame įrenginyje");
@@ -1629,6 +1646,7 @@
   }
   function renderSummary() {
     renderSelf();
+    renderJournal();
     if (typeof renderLife === "function") renderLife();
     var el = $("summaryText");
     if (!el) return;
@@ -1842,17 +1860,69 @@
 
   $("reflectNow").addEventListener("click", function () { maybeReflect(true); });
   $("clearSelf").addEventListener("click", function () {
-    mem.self = ""; mem.them = ""; mem.sinceReflect = 0; mem.reflectAt = 0; touched = true; renderSelf(); persist("memory");
+    mem.self = ""; mem.them = ""; mem.sinceReflect = 0; mem.reflectAt = 0; mem.wipedAt = Date.now(); touched = true; renderSelf(); persist("memory");
   });
   $("clearSummary").addEventListener("click", function () {
-    mem.summary = ""; mem.summaryAt = 0; touched = true;
+    mem.summary = ""; mem.summaryAt = 0; mem.wipedAt = Date.now(); touched = true;
     renderSummary(); persist("memory");
   });
   $("clearChat").addEventListener("click", function () {
-    mem.history = []; touched = true;
+    mem.history = []; mem.wipedAt = Date.now(); touched = true;
     if (mem.speaker) mem.speaker.start = 0;
     renderTalk(); persist("memory");
   });
+
+  /* ---------- self-care: an error journal, a memory health check, a watchdog ---------- */
+  /* the journal keeps the last 30 problems and when they happened; repeats within a minute are counted, not repeated */
+  function journal(kind, msg) {
+    try {
+      if (!Array.isArray(mem.journal)) mem.journal = [];
+      var line = { t: Date.now(), k: String(kind || "").slice(0, 30), m: String(msg == null ? "" : msg).slice(0, 240) };
+      var last = mem.journal[mem.journal.length - 1];
+      if (last && last.k === line.k && last.m === line.m && line.t - last.t < 60000) { last.n = (last.n || 1) + 1; last.t = line.t; }
+      else mem.journal.push(line);
+      if (mem.journal.length > 30) mem.journal = mem.journal.slice(-30);
+      renderJournal();
+    } catch (e) {}
+  }
+  function renderJournal() {
+    var ul = document.getElementById("journalList");
+    if (!ul) return;
+    ul.textContent = "";
+    var items = (mem.journal || []).slice(-10).reverse();
+    if (!items.length) { var none = document.createElement("li"); none.textContent = "Kol kas nieko: viskas veikia."; none.style.color = "var(--muted)"; ul.appendChild(none); return; }
+    items.forEach(function (j) {
+      var li = document.createElement("li");
+      li.textContent = whenLabel(j.t) + " · " + j.k + ": " + j.m + (j.n > 1 ? " (×" + j.n + ")" : "");
+      ul.appendChild(li);
+    });
+  }
+  window.addEventListener("error", function (e) { journal("klaida", (e && e.message ? e.message : "nežinoma") + (e && e.lineno ? " (eil. " + e.lineno + ")" : "")); });
+  window.addEventListener("unhandledrejection", function (e) { var r = e && e.reason; journal("nebaigta", (r && (r.code || r.message)) || String(r)); });
+  /* how much a memory holds; a "tiny" one in place of a full one is a wipe, not a choice, unless a clear button said so */
+  function memWeight(m) {
+    if (!m) return 0;
+    return (Array.isArray(m.notes) ? m.notes.length : 0) + (Array.isArray(m.history) ? m.history.length : 0) +
+      (m.self ? 5 : 0) + (m.them ? 3 : 0) + (m.summary ? 5 : 0);
+  }
+  function wipeWanted(m) { return !!(m && m.wipedAt && Date.now() - m.wipedAt < 10 * 60000); }
+  /* the watchdog: a state that outlives any real answer is released, written down, and the queued question goes on */
+  var busySince = 0, stateSince = Date.now(), lastStateSeen = "idle";
+  setInterval(function () {
+    var now = Date.now();
+    if (busy) {
+      if (!busySince) busySince = now;
+      else if (now - busySince > 200000) {
+        busy = false; busySince = 0; sendBtn.disabled = false; setState("idle");
+        journal("sargas", "„galvoju“ truko ilgiau nei 3 min., atsilaisvinau");
+        addMsg("note", "Užstrigau galvodamas, bet jau atsilaisvinau. Paklausk dar kartą.");
+        runQueued();
+      }
+    } else busySince = 0;
+    if (state !== lastStateSeen) { lastStateSeen = state; stateSince = now; }
+    else if (state === "speaking" && now - stateSince > 240000) { stopSpeaking(); setState("idle"); journal("sargas", "„kalbu“ užstrigo, sustabdžiau"); }
+    else if (state === "thinking" && !busy && now - stateSince > 30000) { setState("idle"); journal("sargas", "„galvoju“ liko be darbo, grąžinau ramybę"); }
+  }, 5000);
 
   /* ---------- capabilities ---------- */
   var sample = null, tts = null, dict = null;
@@ -1869,7 +1939,7 @@
      - this device synced with this account before: for each part, the newer copy wins (local changes made offline go up)
      - first time on this device: an existing cloud copy wins (the local one is kept aside as a backup); an empty cloud gets the local copy
      Until the decision, store stays null, so nothing half-loaded can overwrite the cloud. */
-  var cloudUid = null, cloudRefs = null, lastMemBody = null;
+  var cloudUid = null, cloudRefs = null, lastMemBody = null, restoredFromBackup = false;
   Promise.all([ready("db"), ready("user")]).then(function (r) {
     var db = r[0], user = r[1];
     if (!db || !user) return null;
@@ -1887,18 +1957,40 @@
       return;
     }
     joinCloud(snaps);
-  }).catch(function () {
+  }).catch(function (e) {
     store = null;
+    journal("debesis", (e && (e.code || e.message)) || "nepasiekiamas");
     setStatus("stStore", false, "Atmintis: debesis nepasiekiamas, saugau šiame įrenginyje");
     syncNote.textContent = "Nepavyko pasiekti debesies. Duomenys laikomi šiame įrenginyje.";
   });
   function joinCloud(snaps) {
     /* never swap the memory while he is answering: wait for a quiet moment */
     if (busy) { setTimeout(function () { joinCloud(snaps); }, 800); return; }
+    var cmNow = snaps[1].exists ? snaps[1].data() : null;
+    /* (a device that synced before and still holds a full memory simply sends it back up, below) */
+    var localFull = syncInfo().uid === cloudUid && memWeight(mem) >= 10;
+    if (cmNow && memWeight(cmNow) < 3 && !wipeWanted(cmNow) && !localFull && cloudRefs && cloudRefs.backup && !snaps.checked) {
+      /* the cloud memory is (nearly) empty: look for a full one in the daily backups before believing it */
+      var reads = [0, 1, 2, 3, 4, 5, 6].map(function (n) { return cloudRefs.backup(n).get().then(function (x) { return x.exists ? x.data() : null; }, function () { return null; }); });
+      Promise.all(reads).then(function (bs) {
+        var best = null;
+        bs.forEach(function (b) { if (b && memWeight(b) >= 10 && (!cmNow.wipedAt || (b._at || 0) > cmNow.wipedAt) && (!best || (b._at || 0) > (best._at || 0))) best = b; });
+        var next = [snaps[0], best ? { exists: true, data: function () { return best; } } : snaps[1]];
+        next.checked = true;
+        if (best) {
+          journal("atkūrimas", "debesyje radau tuščią atmintį; atkūriau iš kopijos " + whenLabel(best._at || 0));
+          restoredFromBackup = "Mano atmintis debesyje buvo tuščia, todėl atkūriau ją iš atsarginės kopijos (" + whenLabel(best._at || 0) + ").";
+        }
+        joinCloud(next);
+      });
+      return;
+    }
     var info = syncInfo(), known = info.uid === cloudUid;
     var cs = snaps[0].exists ? snaps[0].data() : null, cm = snaps[1].exists ? snaps[1].data() : null;
     var upS = !cs || (known && (info.ls || 0) > (cs._at || 0));
-    var upM = !cm || (known && (info.lm || 0) > (cm._at || 0));
+    var upM = !cm || (known && (info.lm || 0) > (cm._at || 0)) || (known && memWeight(cm) < 3 && memWeight(mem) >= 10 && !wipeWanted(cm));
+    if (restoredFromBackup) upM = false;
+    else if (known && cm && memWeight(cm) < 3 && memWeight(mem) >= 10 && !wipeWanted(cm)) journal("atkūrimas", "debesyje radau tuščią atmintį; grąžinau šio įrenginio kopiją");
     if (!known && (cs || cm)) {
       /* a different account or a first sync here: keep what this device had, just in case */
       try { var cur = localStorage.getItem(LS); if (cur) localStorage.setItem(LS + ".backup", cur); } catch (e) {}
@@ -1912,11 +2004,13 @@
     applySettings(); renderNotes();
     if (!upM) renderTalk();
     if (upS) persist("settings");
-    if (upM) persist("memory");
+    if (upM || restoredFromBackup) persist("memory");
     /* the local copy now mirrors what was taken from the cloud */
     if (!upS || !upM) try { localStorage.setItem(LS, JSON.stringify({ settings: settings, mem: mem })); } catch (e) {}
     setStatus("stStore", true, "Atmintis: debesyje (sinchronizuota)");
     syncNote.textContent = "Nustatymai, atmintis ir pokalbis saugomi tavo paskyroje debesyje ir šiame įrenginyje.";
+    /* said after the talk was redrawn, so it stays on screen */
+    if (typeof restoredFromBackup === "string") addMsg("note", restoredFromBackup);
   }
 
   ready("sample").then(function (s) {
@@ -2070,6 +2164,7 @@
   function micTrouble(code) {
     if (micToldOnce[code]) return;
     micToldOnce[code] = true;
+    journal("mikrofonas", code || "klaida");
     var why = code === "unavailable" ? "Šiame lange balso atpažinimas mano kalba neveikia (claude.ai jo nesiūlo tavo naršyklės kalbai)." :
       code === "not_granted" ? "Mikrofonas šiam puslapiui neleistas (naršyklėje arba claude.ai leidimuose)." :
       code === "no_gesture" ? "Mikrofonas neįsijungė: paspausk mikrofono mygtuką dar kartą." :
@@ -2242,6 +2337,7 @@
         reveal(); afterAnswer(preview);
       }, function (err) {
         reveal();
+        if (err && err.code && !/^(replaced|viewer_stopped|stopped)$/.test(err.code)) journal("balsas", err.code + (err.message ? ": " + err.message : ""));
         if (err && err.code === "not_granted") { muteBtn.hidden = true; voiceRow.hidden = true; tts = null; }
         if (state === "speaking") setState("idle");
         if (err && err.code === "tts_error") { setStatus("stVoice", false, "Balsas: nepavyko ištarti (" + ((err && err.message) || "klaida") + "), atsakymas parašytas tekstu"); afterAnswer(preview); }
@@ -2351,6 +2447,213 @@
     var body = noteBody(n).toLowerCase(), name = String(g && g.name || "").toLowerCase();
     if (!name || body.indexOf(name) !== 0) return false;
     return !/[a-z0-9ąčęėįšųūž]/.test(body.charAt(name.length));
+  }
+  /* ---------- pockets: his memory is sorted by kind, and each answer opens only what the talk is about ---------- */
+  /* KISENES-CORE-BEGIN */
+  var LT_ENDINGS = ["iuose", "uose", "ėmis", "omis", "imis", "iais", "iams", "iaus", "ėse", "ėje", "oje", "yje", "ose", "ams", "ais", "ius", "ies", "iai", "ias", "iui", "ių", "ią", "io",
+    "as", "is", "ys", "us", "ai", "ei", "ui", "os", "ės", "ų", "ą", "ę", "į", "ė", "a", "e", "i", "o", "u", "y"];
+  var LT_STOP = ("kaip kad tai yra buvo bus mano tavo savo jis ji jie jos jo jų aš tu mes jūs bet arba dėl apie kur kas ką kodėl labai dabar šiandien vakar rytoj " +
+    "nori noriu norėjau gali galiu galėtum reikia man tau mums ar ir su be per prie nuo iki po už kai kuris kuri šis ši tas ta dar jau tik net gal nu ok gerai ačiū " +
+    "labas sveikas sveiki čia ten taip ne nėra būti turi turiu daryti darau padaryk sakyk pasakyk žinai manau galvoji dabartinis viskas nieko kažką kažkas visai " +
+    "kokia koks kiek kada vis tada todėl nes jeigu jei tegul vėl irgi taip pat kitas kita kiti visi visa labiau mažiau daug mažai ka kas kaip").split(/\s+/);
+  var LT_STOP_SET = {};
+  LT_STOP.forEach(function (w) { LT_STOP_SET[w] = true; });
+  /* one word to its stem: lower case, the longest Lithuanian ending removed while at least 3 letters stay */
+  function ltStem(w) {
+    w = String(w || "").toLowerCase().replace(/[^a-ząčęėįšųūž0-9]/g, "");
+    if (w.length < 3) return "";
+    for (var i = 0; i < LT_ENDINGS.length; i++) {
+      var e = LT_ENDINGS[i];
+      if (w.length - e.length >= 3 && w.slice(-e.length) === e) return w.slice(0, -e.length);
+    }
+    return w;
+  }
+  /* the stems worth matching on in a piece of text: content words of 4+ letters, and names (capitalised words of 3+) */
+  function ltKeys(text, max) {
+    var out = [], seen = {};
+    String(text || "").replace(/^\[[^\]]+\]\s*/, "").split(/[^A-Za-zĄČĘĖĮŠŲŪŽąčęėįšųūž0-9]+/).forEach(function (w) {
+      if (!w) return;
+      var low = w.toLowerCase();
+      if (LT_STOP_SET[low]) return;
+      var name = /^[A-ZĄČĘĖĮŠŲŪŽ]/.test(w) && w.length >= 3;
+      if (low.length < 4 && !name) return;
+      if (/^\d+$/.test(low)) return;
+      var st = ltStem(low);
+      if (st && !seen[st]) { seen[st] = true; out.push(st); }
+    });
+    return out.slice(0, max || 12);
+  }
+  /* how many stems two key lists share; a stem also matches when one is the start of the other and both have 4+ letters */
+  function keyHits(a, b) {
+    var hits = 0;
+    for (var i = 0; i < a.length; i++) {
+      for (var j = 0; j < b.length; j++) {
+        var x = a[i], y = b[j];
+        if (x === y || (x.length >= 4 && y.length >= 4 && (x.indexOf(y) === 0 || y.indexOf(x) === 0))) { hits++; break; }
+      }
+    }
+    return hits;
+  }
+  /* which pocket a note lives in, from its tag */
+  var POCKETS = {
+    jis: { name: "kas jis", tags: ["", "[pomėgis]", "[projektas]"] },
+    zmones: { name: "žmonės", tags: ["[žmogus]"] },
+    reikalai: { name: "reikalai", tags: ["[neužbaigta]"] },
+    savastis: { name: "tavo savastis", tags: ["[aš]"] },
+    jausmai: { name: "jo jausmai", tags: ["[jausmas]"] },
+    pamokos: { name: "kaip su juo kalbėti", tags: ["[pamoka]"] }
+  };
+  function pocketOf(note) {
+    var m = /^(\[[^\]]+\])/.exec(String(note || "")), tag = m ? m[1] : "";
+    for (var k in POCKETS) if (POCKETS[k].tags.indexOf(tag) !== -1) return k;
+    return "jis";
+  }
+  /* rank notes against what is being talked about: shared stems first, then importance, then freshness */
+  function rankNotes(notes, talkKeys, meta, now) {
+    meta = meta || {};
+    return notes.map(function (n) {
+      var keys = (meta.keys && meta.keys[n]) || ltKeys(n);
+      var hits = keyHits(talkKeys, keys);
+      var t = (meta.t && meta.t[n]) || 0, ageDays = t ? (now - t) / 864e5 : 365;
+      var imp = (meta.imp && meta.imp[n]) || 2;
+      return { n: n, hits: hits, score: hits * 10 + imp + Math.max(0, 3 - ageDays / 30) };
+    }).sort(function (a, b) { return b.score - a.score; });
+  }
+  /* KISENES-CORE-END */
+  /* the notes a speaker may see: a guest gets only what the guest said about themselves and Klaudijus's own opinions */
+  function notesFor(G) {
+    return mem.notes.filter(function (n) {
+      if (n.indexOf("[pamoka]") === 0) return false;
+      return !G || n.indexOf("[aš]") === 0 || guestOwns(n, G);
+    });
+  }
+  /* what is being talked about now: the last few things the person said */
+  function talkNow(n) {
+    return talkWindow(n || 6).filter(function (m) { return m.role === "user" && !/^\((tylėjau|Claude Code baigė)/.test(m.content); })
+      .slice(-3).map(function (m) { return m.content; }).join(" ");
+  }
+  function noteLine(n) {
+    var bits = [];
+    if (mem.noteD[n]) bits.push("kasmet " + mdLabel(mem.noteD[n]));
+    if (mem.noteT[n]) bits.push(whenLabel(mem.noteT[n], false));
+    return bits.length ? n + " (" + bits.join("; ") + ")" : n;
+  }
+  /* for each answer: everything when the memory is small; otherwise what matches the talk, plus a small core so he never forgets who this is */
+  function pickNotes(G) {
+    var pool = notesFor(G);
+    if (pool.length <= 16) return { shown: pool, pool: pool };
+    var ranked = rankNotes(pool, ltKeys(talkNow()), { t: mem.noteT }, Date.now());
+    var shown = [], has = {};
+    function add(n) { if (!has[n] && shown.length < 16) { has[n] = true; shown.push(n); } }
+    ranked.forEach(function (r) { if (r.hits > 0 && shown.length < 10) add(r.n); });
+    var newest = function (k, max) {
+      return pool.filter(function (n) { return pocketOf(n) === k; }).sort(function (x, y) { return (mem.noteT[y] || 0) - (mem.noteT[x] || 0); }).slice(0, max);
+    };
+    newest("jis", 4).forEach(add);
+    newest("reikalai", 2).forEach(add);
+    newest("savastis", 1).forEach(add);
+    return { shown: shown, pool: pool };
+  }
+  /* one line per pocket: what exists beyond what is shown, so he knows where to look */
+  function pocketIndex(pool, shown) {
+    var by = {};
+    pool.forEach(function (n) { var k = pocketOf(n); (by[k] = by[k] || []).push(n); });
+    var lines = Object.keys(POCKETS).filter(function (k) { return by[k] && k !== "pamokos"; }).map(function (k) {
+      var hidden = by[k].filter(function (n) { return shown.indexOf(n) === -1; }).length;
+      var names = "";
+      if (k === "zmones") {
+        var seen = {};
+        by[k].forEach(function (n) { var m = /^\[[^\]]+\]\s*([A-ZĄČĘĖĮŠŲŪŽ][a-ząčęėįšųūž]+)/.exec(n); if (m && !seen[m[1]]) seen[m[1]] = 1; });
+        names = Object.keys(seen).slice(0, 8).join(", ");
+      }
+      return "- " + k + " (" + POCKETS[k].name + "): " + by[k].length + " užr." + (hidden ? ", nerodoma " + hidden : "") + (names ? "; " + names : "");
+    });
+    if (!guest() && mem.episodes.length) lines.push("- epizodai (kas ir kada įvyko): " + mem.episodes.length + " įr., nuo " + epLabel(mem.episodes[0]));
+    return lines.join("\n");
+  }
+  var pocketTool = {
+    name: "kisene",
+    description: "Pažiūri į tavo atminties kišenę, kai atsakymui reikia to, ko nematai savo užrašuose: ką jis pasakojo apie žmogų, projektą, ankstesnį įvykį, ką pats esi sakęs. " +
+      "Grąžina iki 8 įrašų su data. Jei nieko neranda, prisipažink, kad nepameni, ir nespėliok.",
+    inputSchema: { type: "object", properties: {
+      pocket: { type: "string", enum: ["visos", "jis", "zmones", "reikalai", "savastis", "jausmai", "epizodai"], description: "Kurioje kišenėje ieškoti (epizodai: kas ir kada įvyko)" },
+      query: { type: "string", description: "Keli žodžiai: vardas, daiktas, tema" }
+    }, required: ["pocket"] },
+    execute: function (inp) {
+      inp = inp || {};
+      var G = guest(), k = String(inp.pocket || "visos");
+      var q = ltKeys(String(inp.query || ""));
+      var list = [];
+      if (k !== "epizodai") {
+        var pool = notesFor(G).filter(function (n) { return k === "visos" || pocketOf(n) === k; });
+        list = (q.length ? rankNotes(pool, q, { t: mem.noteT }, Date.now()).filter(function (r) { return r.hits > 0; }).map(function (r) { return r.n; })
+          : pool.slice().sort(function (x, y) { return (mem.noteT[y] || 0) - (mem.noteT[x] || 0); })).map(noteLine);
+      }
+      /* episodes and old truths are the owner's life story: never opened for a guest */
+      if (!G && (k === "epizodai" || k === "visos")) {
+        var eps = mem.episodes.map(function (e, i) { return { e: e, i: i, hits: q.length ? keyHits(q, ltKeys(e.text)) : 1 }; })
+          .filter(function (x) { return x.hits > 0; }).sort(function (a, b) { return b.hits - a.hits || b.i - a.i; });
+        eps.slice(0, k === "epizodai" ? 8 : 3).forEach(function (x) { list.push(epLabel(x.e) + ": " + x.e.text); });
+      }
+      if (!G && q.length && k !== "epizodai") {
+        mem.past.filter(function (x) { return (k === "visos" || pocketOf(x.text) === k) && keyHits(q, ltKeys(x.text)) > 0; }).slice(-3).forEach(function (x) {
+          list.push("anksčiau (iki " + absDay(x.until) + "): " + x.text);
+        });
+      }
+      list = list.slice(0, 10);
+      if (!list.length) return { items: [], note: "Šioje kišenėje to nėra. Jei jis klausia, pasakyk, kad nepameni, ir paprašyk priminti." };
+      return { items: list };
+    }
+  };
+  /* episodes: one dated line per thing that happened, with a weight; lines in the "- YYYY-MM-DD | 3 | text" shape */
+  function addEpisodes(block) {
+    var have = {};
+    mem.episodes.forEach(function (e) { have[e.text.toLowerCase()] = true; });
+    String(block || "").split(/\n+/).forEach(function (l) {
+      var m = /^\s*[-•*]\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(?:svarba\s*)?(\d)\s*\|\s*(.+)$/i.exec(l);
+      if (!m) return;
+      var text = m[3].trim().slice(0, 300);
+      if (text.length < 8 || have[text.toLowerCase()]) return;
+      have[text.toLowerCase()] = true;
+      mem.episodes.push({ d: m[1], imp: Math.max(1, Math.min(5, +m[2] || 2)), text: text, t: Date.now() });
+    });
+    /* when full, the least important old episodes go first */
+    while (mem.episodes.length > 200) {
+      var worst = 0;
+      for (var i = 1; i < mem.episodes.length - 20; i++) if (mem.episodes[i].imp < mem.episodes[worst].imp) worst = i;
+      mem.episodes.splice(worst, 1);
+    }
+  }
+  function epLabel(e) {
+    var p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(e.d);
+    return p ? absDay(new Date(+p[1], +p[2] - 1, +p[3]).getTime()) : e.d;
+  }
+  /* episodes this talk is about, plus the most recent one from the last three days */
+  function pickEpisodes(max) {
+    if (!mem.episodes.length) return [];
+    var keys = ltKeys(talkNow()), out = [];
+    mem.episodes.map(function (e, i) { return { e: e, i: i, hits: keyHits(keys, ltKeys(e.text)) }; })
+      .filter(function (x) { return x.hits > 0; })
+      .sort(function (a, b) { return (b.hits * 10 + b.e.imp) - (a.hits * 10 + a.e.imp) || b.i - a.i; })
+      .slice(0, max || 3).forEach(function (x) { out.push(x.e); });
+    var last = mem.episodes[mem.episodes.length - 1];
+    if (last && out.indexOf(last) === -1 && Date.now() - (last.t || 0) < 3 * 864e5) out.push(last);
+    return out;
+  }
+  /* what he already told: a short ledger so jokes and stories are not repeated */
+  function addTold(block) {
+    var have = {};
+    mem.told.forEach(function (x) { have[x.g.toLowerCase()] = x; });
+    String(block || "").split(/\n+/).forEach(function (l) {
+      if (!/^\s*[-•*]\s+/.test(l)) return;
+      var g = l.replace(/^\s*[-•*]\s*/, "").trim().slice(0, 90);
+      if (g.length < 4 || g === "-") return;
+      var old = have[g.toLowerCase()];
+      if (old) { old.n = (old.n || 1) + 1; old.t = Date.now(); return; }
+      var x = { g: g, t: Date.now(), n: 1 };
+      mem.told.push(x); have[g.toLowerCase()] = x;
+    });
+    if (mem.told.length > 40) mem.told = mem.told.slice(-40);
   }
   function noteAsked(q) {
     q = String(q || "").trim();
@@ -2615,18 +2918,16 @@
     if (mem.self && !G) s += "\n\nKas tu esi dabar (tavo paties savivoka, susiformavusi iš jūsų pokalbių; ji svarbesnė už pradinį aprašymą, kai jie skiriasi, bet saugos ir sąžiningumo taisyklės galioja visada):\n" + mem.self;
     if (mem.them && !G) s += "\n\nKaip tu jį jauti kaip žmogų (naudok tai, kad kalbėtum būtent su juo, o ne su bet kuo; necituok šių užrašų ir nesakyk, kad juos turi):\n" + mem.them;
     if (mem.summary && !G) s += "\n\nTavo ilgalaikė santrauka apie žmogų ir jūsų pokalbius (naudokis ja natūraliai, necituok jos):\n" + mem.summary;
-    var plainNotes = mem.notes.filter(function (n) {
-      if (n.indexOf("[pamoka]") === 0) return false;
-      /* to a guest: only what the guest told about themselves (filed under the guest's name) and Klaudijus's own opinions;
-         what the owner said about the guest stays private (a surprise, a quarrel) */
-      return !G || n.indexOf("[aš]") === 0 || guestOwns(n, G);
-    });
-    if (plainNotes.length) s += "\n\nKą esi įsiminęs iš ankstesnių pokalbių (skliaustuose, kada įsiminta):\n- " + plainNotes.map(function (n) {
-      var bits = [];
-      if (mem.noteD[n]) bits.push("kasmet " + mdLabel(mem.noteD[n]));
-      if (mem.noteT[n]) bits.push(whenLabel(mem.noteT[n], false));
-      return bits.length ? n + " (" + bits.join("; ") + ")" : n;
-    }).join("\n- ");
+    var eps = G ? [] : pickEpisodes(3);
+    if (eps.length) s += "\n\nKą kartu išgyvenote ir kas susiję su šiuo pokalbiu (epizodai; gali natūraliai prisiminti: „pameni, " + "kai…“):\n- " +
+      eps.map(function (e) { return epLabel(e) + ": " + e.text; }).join("\n- ");
+    if (!G && mem.told.length) s += "\n\nKą jau esi pasakojęs ar juokavęs (to paties nekartok; grįžti prie juokelio, kuris jam patiko, gali retai, ne dažniau kaip kartą per pokalbį): " +
+      mem.told.slice(-12).map(function (x) { return x.g; }).join("; ") + ".";
+    /* the pockets: only what this talk is about, plus a small core; the rest is one tool call away */
+    var picked = pickNotes(G);
+    if (picked.shown.length) s += "\n\nKą esi įsiminęs ir kas susiję su šiuo pokalbiu (skliaustuose, kada įsiminta):\n- " + picked.shown.map(noteLine).join("\n- ");
+    if (picked.pool.length > picked.shown.length || (!G && mem.episodes.length > 3)) s += "\n\nTavo atminties kišenės (aukščiau matai tik tai, kas tinka šiam pokalbiui):\n" + pocketIndex(picked.pool, picked.shown) +
+      "\nKai atsakymui reikia to, ko nematai (apie žmogų, ankstesnį įvykį, projektą, ką pats esi sakęs), pats nuspręsk, į kurią kišenę žiūrėti, ir naudok įrankį kisene. Nespėliok to, ko nematai.";
     s += "\n\nJei žmogus paprašo ką nors įsiminti arba pasako ilgalaikį faktą apie save (vardą, pomėgį, planą, žmogų, projektą), " +
       "arba pasako, kaip jam patinka gauti atsakymus, iškviesk įrankį remember su vienu trumpu faktu ir tada atsakyk įprastai. " +
       "Įsimink ir neužbaigtus reikalus (kind=open) su tikra data vietoj „rytoj“ ar „penktadienį“, pvz. „lapkričio 18 d. turi skambinti dėl inverterio“, ir žmonių bei projektų detales. " +
@@ -2675,15 +2976,19 @@
       "taip pat asistento paties susiformavusios nuomonės, pravardės ir pasiūlymai, kuriuos žmogus priėmė ar atmetė. " +
       "Sujunk su esama santrauka, pašalink pasikartojimus ir pasenusius dalykus; jei naujesnis faktas prieštarauja senesniam, palik naujesnį. " +
       "Įvykiams, planams ir sprendimams nurodyk datą (pvz. „lapkričio 17 d. nusprendė…“), kad būtų aiški chronologija; santykinių laikų („vakar“, „rytoj“) nerašyk. " +
-      "Rašyk trumpais punktais su brūkšneliu, iš viso iki 2000 simbolių. Neįtrauk slaptažodžių, raktų, banko ar asmens kodų duomenų. " +
-      "Grąžink tik santrauką, be įžangos.\n\nESAMA SANTRAUKA:\n" + (mem.summary || "(dar nėra)") +
+      "Rašyk trumpais punktais su brūkšneliu, iš viso iki 1500 simbolių: tai, kas ilgalaikiška; konkretūs įvykiai eina į EPIZODUS. Neįtrauk slaptažodžių, raktų, banko ar asmens kodų duomenų. " +
+      "Grąžink du skyrius:\n### SANTRAUKA\n- …\n### EPIZODAI\n- YYYY-MM-DD | svarba 1–5 | kas tą dieną įvyko ar buvo aptarta (vienas sakinys su konkretybėmis)\n" +
+      "EPIZODUOSE rašyk tik iš NAUJO POKALBIO FRAGMENTO, 0–4 eilutes, tik tai, ką draugas po mėnesio prisimintų (sprendimai, įvykiai, nauji žmonės, ryškios nuotaikos, bendri juokai), ne smulkmenas. Jei tokių nėra, po EPIZODAI parašyk „-“.\n\nESAMA SANTRAUKA:\n" + (mem.summary || "(dar nėra)") +
       (foldNow.length ? "\n\nSENI FAKTAI IŠ UŽRAŠŲ (užrašai prisipildė, todėl šie iš jų išimti; išsaugok tai, kas ilgalaikiška, ypač žmones ir datas):\n- " + foldNow.join("\n- ") : "") +
       (talkText ? "\n\nNAUJAS POKALBIO FRAGMENTAS:\n" + talkText : "");
     summarizing = true;
     sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false }).then(function (res) {
       var txt = ((res && res.text) || "").trim();
       if (!txt) return;
-      mem.summary = txt.slice(0, 2500);
+      var sm = /###\s*SANTRAUKA\s*\n([\s\S]*?)(?=###\s*EPIZODAI|$)/i.exec(txt), ep = /###\s*EPIZODAI\s*\n([\s\S]*)$/i.exec(txt);
+      /* an answer in the old single-block shape is still a summary */
+      mem.summary = (sm ? sm[1] : txt).trim().slice(0, 2500);
+      if (ep) addEpisodes(ep[1]);
       mem.summaryAt = Date.now();
       /* the folded facts are now in the summary; any that arrived meanwhile wait for the next time */
       mem.fold = mem.fold.filter(function (x) { return foldNow.indexOf(x) === -1; });
@@ -2737,13 +3042,16 @@
           return all.length ? all.map(function (q) { return "„" + q + "“"; }).join("; ") : "(dar nėra)";
         })() +
         ". Kiekvieną rašyk atskiroje eilutėje: - klausimas | kodėl tau įdomu" +
-      "\n\nGrąžink tik tris skyrius tokiu formatu:\n### AŠ\n…\n### JIS\n…\n### KLAUSIMAI\n- …";
+      "\n\n### PASAKOJAU: juokeliai, istorijos, palyginimai ir pravardės, kuriuos TU (eilutės „Tu:“) pavartojai šiuose pokalbiuose, po vieną eilutę, iki 8 žodžių, " +
+        "kad vėliau jų nekartotum. Jei nieko ryškaus nebuvo, parašyk „-“." +
+      "\n\nGrąžink tik keturis skyrius tokiu formatu:\n### AŠ\n…\n### JIS\n…\n### KLAUSIMAI\n- …\n### PASAKOJAU\n- …";
     reflecting = true;
     var btn = $("reflectNow"); if (btn) { btn.disabled = true; btn.textContent = "Apmąsto…"; }
     sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 1800 }).then(function (res) {
       var txt = String((res && res.text) || "");
       var a = /###\s*AŠ\s*\n([\s\S]*?)(?=###\s*JIS|$)/i.exec(txt), b = /###\s*JIS\s*\n([\s\S]*?)(?=###\s*KLAUSIMAI|$)/i.exec(txt);
-      var qs = /###\s*KLAUSIMAI\s*\n([\s\S]*)$/i.exec(txt);
+      var qs = /###\s*KLAUSIMAI\s*\n([\s\S]*?)(?=###\s*PASAKOJAU|$)/i.exec(txt), tl = /###\s*PASAKOJAU\s*\n([\s\S]*)$/i.exec(txt);
+      if (tl) addTold(tl[1]);
       if (qs) {
         var have = mem.curious.map(function (c) { return c.q.toLowerCase(); }).concat(mem.askedQ.map(function (q) { return q.toLowerCase(); }));
         /* questions about to leave the list are remembered as asked, so they never come back */
@@ -3400,7 +3708,12 @@
         var pool = mem.notes.filter(function (n) {
           return n !== fact && n.indexOf("[pamoka]") !== 0 && (!gg || guestOwns(n, gg)) && n.toLowerCase().indexOf(rq) !== -1;
         });
-        if (pool.length === 1) { mem.notes = mem.notes.filter(function (n) { return n !== pool[0]; }); out.replaced = pool[0]; }
+        if (pool.length === 1) {
+          mem.notes = mem.notes.filter(function (n) { return n !== pool[0]; }); out.replaced = pool[0];
+          /* kept as what used to be true, with since/until, so "anksčiau…" stays answerable */
+          mem.past.push({ text: pool[0], from: mem.noteT[pool[0]] || 0, until: Date.now() });
+          if (mem.past.length > 60) mem.past = mem.past.slice(-60);
+        }
         else if (pool.length > 1) out.note = "Tinka keli seni faktai, nė vieno nepašalinau: " + pool.slice(0, 5).join(" | ") + (gg ? "" : ". Jei reikia, pašalink tikslesniais žodžiais įrankiu forget.");
         else out.note = "Seno fakto tokiais žodžiais neradau; naują įsiminiau.";
       } else if (rq) out.note = "replaces per trumpas, senas faktas nepašalintas";
@@ -3619,8 +3932,8 @@
       cache: false,
       system: asSystem ? lead : undefined,
       /* a guest gets no tools that change his memory beyond notes about themselves, and no hands on the computer */
-      tools: window.__noTools ? undefined : gNow ? [rememberTool, speakerTool, betTool].concat(settings.dayMood ? [moodShiftTool] : []) :
-        [rememberTool, forgetTool, speakerTool, betTool, goalTool, curiosityTool, museDoneTool, teachTool].concat(settings.dayMood ? [moodShiftTool] : [], window.__models ? [switchModelTool] : [],
+      tools: window.__noTools ? undefined : gNow ? [rememberTool, pocketTool, speakerTool, betTool].concat(settings.dayMood ? [moodShiftTool] : []) :
+        [rememberTool, forgetTool, pocketTool, speakerTool, betTool, goalTool, curiosityTool, museDoneTool, teachTool].concat(settings.dayMood ? [moodShiftTool] : [], window.__models ? [switchModelTool] : [],
         window.__bridge && window.__bridge.configured() ? [computerTool, computerStopTool] : []),
       onText: function (e) {
         var shown = splitMood(e.text).text;
@@ -3653,6 +3966,7 @@
       mem.history.pop();
       bubble.className = "msg err";
       var code = err && err.code, emsg = String((err && err.message) || "");
+      journal("atsakymas", (code || "klaida") + (emsg ? ": " + emsg : ""));
       if (/credit balance|billing|purchase credits/i.test(emsg)) {
         setAnDown(Date.now() + 20 * 60000);
         bubble.textContent = "Baigėsi Anthropic API kreditai, todėl negaliu atsakyti. Papildyk juos console.anthropic.com → Plans & Billing.";
@@ -3676,7 +3990,7 @@
       if (answer) speak(toSay, false, answerMood); else setState("idle");
       if (queuedQ && !answer) runQueued();
     });
-    }).catch(function () { fillerTimers.forEach(clearTimeout); busy = false; sendBtn.disabled = false; setState("idle"); });
+    }).catch(function (err) { journal("vidus", (err && (err.message || err.code)) || String(err)); fillerTimers.forEach(clearTimeout); busy = false; sendBtn.disabled = false; setState("idle"); });
   }
 
   /* text dictated with the keyboard's or the system's microphone is sent after a pause */
