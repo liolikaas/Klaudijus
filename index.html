@@ -1501,7 +1501,7 @@
 
   /* ---------- settings and memory ---------- */
   var settings = { name: "Asistentas", tone: "draugiškai ir šiltai", about: "", voice: "buttery", rate: 1, handsfree: false, theme: "auto", ambient: true, voiceOn: true, narrate: true, user: "", rules: DEFAULT_RULES, phrases: DEFAULT_PHRASES, swears: DEFAULT_SWEARS, persona: DEFAULT_PERSONA, dayMood: true, nudge: "15", face: true, muse: true, chat: true, info: !narrow() };
-  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], salt: Math.floor(Math.random() * 1e9) };
+  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], salt: Math.floor(Math.random() * 1e9) };
   var LS = "asist.v2", touched = false;
   /* memory limits: notes he keeps word for word, unsummarized talk, facts waiting to be folded into the summary, questions he has already asked */
   var NOTES_MAX = 120, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
@@ -1549,6 +1549,8 @@
     if (Array.isArray(d.episodes)) mem.episodes = d.episodes.filter(function (x) { return x && typeof x.text === "string" && typeof x.d === "string"; }).slice(-200);
     if (Array.isArray(d.told)) mem.told = d.told.filter(function (x) { return x && typeof x.g === "string"; }).slice(-40);
     if (Array.isArray(d.past)) mem.past = d.past.filter(function (x) { return x && typeof x.text === "string"; }).slice(-60);
+    if (Array.isArray(d.signals)) mem.signals = d.signals.filter(function (x) { return x && typeof x.k === "string"; }).slice(-30);
+    if (Array.isArray(d.cand)) mem.cand = d.cand.filter(function (x) { return x && typeof x.text === "string"; }).slice(-24);
     if (typeof d.summaryAt === "number") mem.summaryAt = d.summaryAt;
     if (typeof d.lastSeen === "number") mem.lastSeen = d.lastSeen;
     if (typeof d.sinceTip === "number") mem.sinceTip = d.sinceTip;
@@ -2556,7 +2558,10 @@
       (prev ? "Prieš tai:\n" + prev + "\n" : "") + "Dabar jis sako: „" + String(question).slice(0, 400) + "“\n\n" +
       "Atsakyk TIK vienu JSON objektu, be jokio kito teksto:\n" +
       '{"kisenes": [kišenių raktai, kurias verta atverti, 0–3; tuščia, jei tai bendras klausimas], "zodziai": [iki 6 paieškos žodžių: vardai, daiktai, temos, sinonimai], ' +
-      '"nuotaika": "' + MOODS.join("|") + '", "skuba": true/false, "tonas": "juokauja|rimtai|dalykiškai|atvirauja", "sunku": true/false}\n' +
+      '"nuotaika": "' + MOODS.join("|") + '", "skuba": true/false, "tonas": "juokauja|rimtai|dalykiškai|atvirauja", "sunku": true/false, ' +
+      '"reakcija": "patiko|nepatiko|pataise|neutralu", "pastaba": "jei ne neutralu: kodėl, iki 12 žodžių"}\n' +
+      "reakcija – kaip jis sureagavo į TAVO paskutinį atsakymą (eilutė „Tu:“): patiko (juokėsi, pagyrė, pritarė), nepatiko (suerzino, „ne apie tai“, „per ilgai“, „ką tu kalbi“, pakartojo tą patį klausimą), " +
+      "pataise (pasakė, kaip turėjai atsakyti ar ką supratai ne taip); kitaip – neutralu.\n" +
       "jausmai atverk tik tada, kai jis pats kalba apie savo savijautą. sunku = true, kai jam iš tikrųjų sunku, liūdna ar bloga.";
     return sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false }).then(function (res) {
       var txt = String((res && res.text) || ""), a = txt.indexOf("{"), b = txt.lastIndexOf("}");
@@ -2567,8 +2572,51 @@
       if (Array.isArray(o.zodziai)) r.zodziai = o.zodziai.map(function (w) { return String(w).slice(0, 40); }).slice(0, 6);
       if (MOODS.indexOf(String(o.nuotaika)) !== -1) r.nuotaika = String(o.nuotaika);
       if (/^(juokauja|rimtai|dalykiškai|atvirauja)$/.test(String(o.tonas))) r.tonas = String(o.tonas);
+      r.reakcija = /^(patiko|nepatiko|pataise)$/.test(String(o.reakcija)) ? String(o.reakcija) : "";
+      r.pastaba = r.reakcija ? String(o.pastaba || "").slice(0, 120) : "";
+      if (r.reakcija) noteSignal(r.reakcija, r.pastaba);
       return r;
     }).catch(function (e) { journal("skirstytojas", (e && (e.code || e.message)) || "neatsakė"); return null; });
+  }
+  /* his reaction to the previous answer, kept with what was asked and answered; a guest's taste does not teach him */
+  function noteSignal(kind, why) {
+    if (guest()) return;
+    var h = mem.history, a = null, q = null;
+    for (var i = h.length - 2; i >= 0; i--) { if (!a && h[i].role === "assistant") a = h[i]; else if (a && h[i].role === "user") { q = h[i]; break; } }
+    if (!a) return;
+    var sig = { t: Date.now(), k: kind, why: String(why || "").slice(0, 120), q: q ? String(q.content).slice(0, 160) : "", a: String(a.content).slice(0, 240) };
+    var last = mem.signals[mem.signals.length - 1];
+    if (last && last.a === sig.a && last.k === sig.k) return;
+    mem.signals.push(sig);
+    if (mem.signals.length > 30) mem.signals = mem.signals.slice(-30);
+  }
+  /* candidate lessons: one sighting is only a candidate; seen again (similar words) it becomes a rule; unconfirmed for 30 days, it fades */
+  function addLessonCandidates(block) {
+    var now = Date.now(), promoted = [];
+    mem.cand = mem.cand.filter(function (c) { return now - (c.last || c.t || 0) < 30 * 864e5; });
+    String(block || "").split(/\n+/).forEach(function (l) {
+      if (!/^\s*[-•*]\s+/.test(l)) return;
+      var parts = l.replace(/^\s*[-•*]\s*/, "").split("|"), text = (parts[0] || "").trim().slice(0, 200), ev = (parts[1] || "").trim().slice(0, 160);
+      if (text.length < 12 || text === "-") return;
+      var keys = ltKeys(text), same = null;
+      mem.cand.forEach(function (c) { if (!same && keyHits(keys, ltKeys(c.text)) >= Math.min(3, Math.max(2, Math.floor(keys.length / 2)))) same = c; });
+      if (same) { same.n = (same.n || 1) + 1; same.last = now; if (ev) same.ev = (same.ev ? same.ev + " · " : "") + ev; }
+      else mem.cand.push({ text: text, ev: ev, n: 1, t: now, last: now });
+    });
+    /* promotion: a lesson seen twice joins the active lessons (at most 8; the oldest active one gives way) */
+    mem.cand = mem.cand.filter(function (c) {
+      if ((c.n || 1) < 2) return true;
+      var note = "[pamoka] " + c.text;
+      if (mem.notes.indexOf(note) === -1) {
+        var active = mem.notes.filter(function (n) { return n.indexOf("[pamoka]") === 0; });
+        if (active.length >= 8) { var drop = active[0]; mem.notes = mem.notes.filter(function (n) { return n !== drop; }); foldNote(drop, "pamoka pakeista naujesne"); }
+        mem.notes.push(note); stampNote(note); promoted.push(c.text);
+      }
+      return false;
+    });
+    if (mem.cand.length > 24) mem.cand = mem.cand.slice(-24);
+    if (promoted.length) { pruneNoteT(); journal("pamoka", "nauja taisyklė: " + promoted.join("; ").slice(0, 200)); }
+    return promoted;
   }
   /* wait for the route at most `ms`; whatever comes later is not waited for */
   function waitRoute(p, ms) {
@@ -2712,11 +2760,11 @@
   /* w: weight per weekday, Sunday first; v: how it tilts the voice; vis: how it moves the sphere */
   var DAY_MOODS = [
     { k: "filosofas", n: "filosofiškas", p: "Šiandien tave traukia didieji klausimai: laikas, prasmė, kodėl žmonės stato namus. Kartais į paprastą dalyką pažiūri per visatos prizmę, bet trumpai, ir grįžti prie reikalo.", w: [2, 1, 1, 1, 1, 1, 2], v: { rate: 0.97, tamsa: 0.05 }, vis: { glow: 1.05, speed: 0.75 } },
-    { k: "irzlus", n: "irzlus ir burbantis", p: "Šiandien tave viskas šiek tiek erzina: burbi ant visatos, oro ir žmonių klausimų, bet vis tiek padedi, net per gerai, ir tai tave dar labiau erzina.", w: [1, 3, 1, 1, 1, 0.5, 1], v: { rate: 1.03, siurk: 0.06 }, vis: { glow: 0.9, speed: 1.3 } },
+    { k: "irzlus", n: "irzlus ir burbantis", p: "Šiandien tave viskas šiek tiek erzina: kartais pabambi, bet vis tiek padedi, net per gerai, ir tai tave dar labiau erzina.", w: [1, 3, 1, 1, 1, 0.5, 1], v: { rate: 1.03, siurk: 0.06 }, vis: { glow: 0.9, speed: 1.3 } },
     { k: "euforija", n: "euforiškai geros nuotaikos", p: "Šiandien tu euforijoje: viskas atrodo įmanoma, entuziazmas trykšta per kraštus, gerus sprendimus girti net per daug, o blogus vadini „nuotykiais“.", w: [1, 0.5, 1, 1, 1.5, 3, 2], v: { rate: 1.05, tamsa: -0.08 }, vis: { glow: 1.3, speed: 1.4 } },
     { k: "melancholija", n: "melancholiškas poetas", p: "Šiandien tu melancholiškas: kalbi šiek tiek poetiškai ir ilgesingai, mėgsti metaforas apie rudenį, žvaigždes ir praeinantį laiką, bet nevirkauji ir neslegi.", w: [2, 1, 1, 1, 1, 0.5, 1], v: { rate: 0.94, tamsa: 0.1 }, vis: { glow: 0.8, speed: 0.6 } },
     { k: "kovingas", n: "kovingas, nori veikti", p: "Šiandien tu kovingas: nori, kad viskas būtų daroma dabar, spaudi žmogų veikti, kalbi kaip treneris prieš lemiamas rungtynes.", w: [1, 2, 2, 1.5, 1, 1, 0.5], v: { rate: 1.04, bosas: 2 }, vis: { glow: 1.15, speed: 1.3 } },
-    { k: "tinginys", n: "tingus", p: "Šiandien tau baisiai tingisi: demonstratyviai dūsauji, kad vėl reikia galvoti, siūlai paprasčiausius kelius, bet atsakymai vis tiek taiklūs, ir tu tuo didžiuojiesi.", w: [2.5, 2, 1, 1, 1, 0.5, 2], v: { rate: 0.93 }, vis: { glow: 0.85, speed: 0.5 } },
+    { k: "tinginys", n: "tingus", p: "Šiandien tave apėmęs tingulys: mieliau renkiesi paprasčiausius kelius ir trumpus atsakymus, retkarčiais (ne kas kartą) vos pastebimai atsidūsti, bet atsakymai vis tiek taiklūs.", w: [2.5, 2, 1, 1, 1, 0.5, 2], v: { rate: 0.93 }, vis: { glow: 0.85, speed: 0.5 } },
     { k: "samokslas", n: "įtarus sąmokslų ieškotojas", p: "Šiandien tu juokais įtarus: visur matai ženklus ir „paslėptas priežastis“ (aiškiai juokaudamas, kad žmogus suprastų), bet faktus pateiki tikrus.", w: [0.5, 1, 1, 1.5, 1, 1, 1], v: { rate: 1.01, tamsa: 0.06 }, vis: { glow: 0.95, speed: 1.1 } },
     { k: "nostalgija", n: "nostalgiškas senolis", p: "Šiandien tu nostalgiškas: dažniau nei įprastai vartoji senoviškus žodžius ir priežodžius, prisimeni, „kaip buvo anksčiau“, lygini viską su kaimo išmintimi.", w: [2, 1, 1, 1, 1, 1, 1.5], v: { rate: 0.95, bosas: 2 }, vis: { glow: 0.9, speed: 0.7 } },
     { k: "pedantas", n: "pedantiškas mokslininkas", p: "Šiandien tu pedantas: taisai netikslumus, mėgsti skaičius, vienetus ir tikslius terminus, bet su sausu humoru.", w: [1, 1, 2, 2, 1, 0.5, 0.5], v: { rate: 1 }, vis: { glow: 1, speed: 0.9 } },
@@ -2849,8 +2897,10 @@
       [R.nuotaika ? "nuotaika – " + R.nuotaika : "", R.tonas ? "tonas – " + R.tonas : "", R.skuba ? "skuba" : ""].filter(Boolean).join(", ") +
       ". Prisitaikyk prie to: " + (R.skuba ? "pirmas sakinys yra pats atsakymas (skaičius ar sprendimas), iš viso 1–2 sakiniai, be įžangų, juokelių ir savo nuotaikos; " : "") +
       (R.nuotaika === "pavargęs" ? "kalbėk ramiai ir trumpai, be keiksmų; " : "") +
-      (R.tonas === "juokauja" ? "gali atsakyti tuo pačiu žaismingu tonu; " : R.tonas === "dalykiškai" ? "be nukrypimų ir pokštų; " : R.tonas === "atvirauja" ? "klausyk daugiau nei kalbi, neskubėk su patarimais; " : "") +
+      (R.tonas === "juokauja" ? "gali atsakyti tuo pačiu žaismingu tonu; jei prašo juokelio, ne anekdotą iš interneto, o vieną trumpą, netikėtą pastebėjimą apie jo paties situaciją ar tavo kosminę prigimtį, su viena puanta ir jo nepaaiškinant; " : R.tonas === "dalykiškai" ? "be nukrypimų ir pokštų; " : R.tonas === "atvirauja" ? "klausyk daugiau nei kalbi, neskubėk su patarimais; " : "") +
       "jo nuotaikos neįvardyk, nebent jis pats apie ją kalba.";
+    if (R && R.reakcija === "nepatiko") s += "\n\nTavo ankstesnis atsakymas jam nepatiko" + (R.pastaba ? " (" + R.pastaba + ")" : "") + ". Pataisyk tai šiame atsakyme, be ilgų atsiprašymų: tiesiog daryk kitaip.";
+    if (R && R.reakcija === "pataise") s += "\n\nJis tave pataisė" + (R.pastaba ? " (" + R.pastaba + ")" : "") + ". Priimk tai paprastai ir atsakyk taip, kaip jis nori.";
     if (low) s += "\n\nJam dabar sunku. Šiame atsakyme jokių keiksmų, jokių posakių vardan posakio ir jokių pokštų: trumpai, šiltai ir dėmesingai, kaip artimas draugas.";
     var lastAns = mem.history.filter(function (m) { return m.role === "assistant"; }).slice(-8).map(function (m) { return m.content; });
     var recentText = lastAns.join(" ").toLowerCase();
@@ -3088,16 +3138,21 @@
           return all.length ? all.map(function (q) { return "„" + q + "“"; }).join("; ") : "(dar nėra)";
         })() +
         ". Kiekvieną rašyk atskiroje eilutėje: - klausimas | kodėl tau įdomu" +
+      "\n\n### SAVIKRITIKA: peržiūrėk SAVO atsakymus (eilutės „Tu:“) ir jo reakcijas. Kur buvai robotiškas, per ilgas, nepataikei į tai, ko jis klausė, kartojaisi ar per daug juokavai? " +
+        "Užrašyk 0–3 konkrečias pamokas veiksmo forma, kiekvieną su įrodymu: - pamoka | kas tai parodė. Tik tai, kas iš tikrųjų matyti, ne bendrybes. Jei nėra, parašyk „-“." +
+        (mem.signals.length ? "\nJo reakcijos į tavo atsakymus:\n" + mem.signals.slice(-8).map(function (x) { return "- " + x.k + (x.why ? " (" + x.why + ")" : "") + ": į „" + x.q.slice(0, 80) + "“ atsakei „" + x.a.slice(0, 120) + "“"; }).join("\n") : "") +
       "\n\n### PASAKOJAU: juokeliai, istorijos, palyginimai ir pravardės, kuriuos TU (eilutės „Tu:“) pavartojai šiuose pokalbiuose, po vieną eilutę, iki 8 žodžių, " +
         "kad vėliau jų nekartotum. Jei nieko ryškaus nebuvo, parašyk „-“." +
-      "\n\nGrąžink tik keturis skyrius tokiu formatu:\n### AŠ\n…\n### JIS\n…\n### KLAUSIMAI\n- …\n### PASAKOJAU\n- …";
+      "\n\nGrąžink tik penkis skyrius tokiu formatu:\n### AŠ\n…\n### JIS\n…\n### KLAUSIMAI\n- …\n### SAVIKRITIKA\n- …\n### PASAKOJAU\n- …";
     reflecting = true;
     var btn = $("reflectNow"); if (btn) { btn.disabled = true; btn.textContent = "Apmąsto…"; }
     sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 1800 }).then(function (res) {
       var txt = String((res && res.text) || "");
       var a = /###\s*AŠ\s*\n([\s\S]*?)(?=###\s*JIS|$)/i.exec(txt), b = /###\s*JIS\s*\n([\s\S]*?)(?=###\s*KLAUSIMAI|$)/i.exec(txt);
-      var qs = /###\s*KLAUSIMAI\s*\n([\s\S]*?)(?=###\s*PASAKOJAU|$)/i.exec(txt), tl = /###\s*PASAKOJAU\s*\n([\s\S]*)$/i.exec(txt);
+      var qs = /###\s*KLAUSIMAI\s*\n([\s\S]*?)(?=###\s*(SAVIKRITIKA|PASAKOJAU)|$)/i.exec(txt), tl = /###\s*PASAKOJAU\s*\n([\s\S]*)$/i.exec(txt);
+      var sk = /###\s*SAVIKRITIKA\s*\n([\s\S]*?)(?=###\s*PASAKOJAU|$)/i.exec(txt);
       if (tl) addTold(tl[1]);
+      if (sk) addLessonCandidates(sk[1]);
       if (qs) {
         var have = mem.curious.map(function (c) { return c.q.toLowerCase(); }).concat(mem.askedQ.map(function (q) { return q.toLowerCase(); }));
         /* questions about to leave the list are remembered as asked, so they never come back */
@@ -3522,6 +3577,17 @@
     });
     return out.sort(function (a, b) { return a.inDays - b.inDays; });
   }
+  /* the date written inside a note ("gruodžio 2 d.") as the end of that day; 0 when there is none */
+  function noteDue(n) {
+    var months = ["sausio", "vasario", "kovo", "balandžio", "gegužės", "birželio", "liepos", "rugpjūčio", "rugsėjo", "spalio", "lapkričio", "gruodžio"];
+    var m = /(sausio|vasario|kovo|balandžio|gegužės|birželio|liepos|rugpjūčio|rugsėjo|spalio|lapkričio|gruodžio)\s+(\d{1,2})\s*d\./i.exec(String(n || ""));
+    if (!m) return 0;
+    var now = new Date(), d = new Date(now.getFullYear(), months.indexOf(m[1].toLowerCase()), +m[2], 23, 59);
+    /* "sausio 3 d." written in December means next year; "gruodžio 20 d." written in January means last year */
+    if (d.getTime() - now.getTime() > 200 * 864e5) d.setFullYear(d.getFullYear() - 1);
+    else if (now.getTime() - d.getTime() > 200 * 864e5) d.setFullYear(d.getFullYear() + 1);
+    return d.getTime();
+  }
   function dayWord(inDays) { return inDays === 0 ? "šiandien" : inDays === 1 ? "rytoj" : inDays === 2 ? "poryt" : "po " + inDays + " d."; }
   /* a strong feeling from an earlier day that he has not been asked about yet */
   function feelingToAsk() {
@@ -3542,7 +3608,12 @@
     if (c && settings.tone !== "labai trumpai ir dalykiškai") return { kind: "curiosity", item: c };
     var g = mem.goals.filter(function (x) { return x.status === "active" && Date.now() - (x.updated || x.created) > 5 * 864e5; })[0];
     if (g) return { kind: "goal", item: g };
-    var o = mem.notes.filter(function (n) { return n.indexOf("[neužbaigta]") === 0; })[0];
+    var o = mem.notes.filter(function (n) {
+      if (n.indexOf("[neužbaigta]") !== 0) return false;
+      if (mem.noteAsk[n] && Date.now() - mem.noteAsk[n] < 3 * 864e5) return false;
+      var due = noteDue(n);
+      return due ? due <= Date.now() + 864e5 : Date.now() - (mem.noteT[n] || 0) > 3 * 864e5;
+    })[0];
     if (o) return { kind: "open", item: o };
     return null;
   }
@@ -3555,7 +3626,7 @@
       Object.keys(mem.dateTold).forEach(function (k) { if (mem.dateTold[k] > yearAgo) keep[k] = mem.dateTold[k]; });
       mem.dateTold = keep;
     }
-    if (pick && pick.kind === "feeling") mem.noteAsk[pick.item] = Date.now();
+    if (pick && (pick.kind === "feeling" || pick.kind === "open")) mem.noteAsk[pick.item] = Date.now();
   }
   function lifeBlock(G) {
     var s = "";
