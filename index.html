@@ -697,7 +697,9 @@
       .map(function (m) { return { role: m.role, content: m.content }; });
     var rounds = 0, earlier = "";
     function call() {
-      var body = { model: opts.fast ? "claude-haiku-5-5" : (K.anModel || "claude-haiku-5-5"), max_tokens: opts.maxTokens || 1200, messages: msgs };
+      var mdl = K.anModel || "claude-haiku-5-5";
+      if (opts.boost && /haiku/.test(mdl)) mdl = "claude-sonnet-5-5";
+      var body = { model: opts.fast ? "claude-haiku-5-5" : mdl, max_tokens: opts.maxTokens || 1200, messages: msgs };
       if (opts.system) body.system = opts.system;
       var list = tools.map(function (t) {
         return { name: t.name, description: t.description, input_schema: t.inputSchema || { type: "object", properties: {} } };
@@ -1504,7 +1506,7 @@
 
   /* ---------- settings and memory ---------- */
   var settings = { name: "Asistentas", tone: "draugiškai ir šiltai", about: "", voice: "buttery", rate: 1, handsfree: false, theme: "auto", ambient: true, voiceOn: true, narrate: true, user: "", rules: DEFAULT_RULES, phrases: DEFAULT_PHRASES, swears: DEFAULT_SWEARS, persona: DEFAULT_PERSONA, dayMood: true, nudge: "15", face: true, muse: true, chat: true, info: !narrow() };
-  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], salt: Math.floor(Math.random() * 1e9) };
+  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], jokes: [], flops: [], jokeCall: 0, salt: Math.floor(Math.random() * 1e9) };
   var LS = "asist.v2", touched = false;
   /* memory limits: notes he keeps word for word, unsummarized talk, facts waiting to be folded into the summary, questions he has already asked */
   var NOTES_MAX = 600, POCKET_MAX = 200, EPISODES_MAX = 400, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
@@ -1554,6 +1556,9 @@
     if (Array.isArray(d.past)) mem.past = d.past.filter(function (x) { return x && typeof x.text === "string"; }).slice(-60);
     if (Array.isArray(d.signals)) mem.signals = d.signals.filter(function (x) { return x && typeof x.k === "string"; }).slice(-30);
     if (Array.isArray(d.cand)) mem.cand = d.cand.filter(function (x) { return x && typeof x.text === "string"; }).slice(-24);
+    if (Array.isArray(d.jokes)) mem.jokes = d.jokes.filter(function (x) { return x && typeof x.a === "string"; }).slice(-12);
+    if (Array.isArray(d.flops)) mem.flops = d.flops.filter(function (x) { return x && typeof x.a === "string"; }).slice(-8);
+    if (typeof d.jokeCall === "number") mem.jokeCall = d.jokeCall;
     if (typeof d.summaryAt === "number") mem.summaryAt = d.summaryAt;
     if (typeof d.lastSeen === "number") mem.lastSeen = d.lastSeen;
     if (typeof d.sinceTip === "number") mem.sinceTip = d.sinceTip;
@@ -2206,7 +2211,7 @@
       var rawSample = s;
       s = function (input, o) {
         var c = {};
-        Object.keys(o || {}).forEach(function (k) { if (o[k] !== undefined && k !== "system" && k !== "maxTokens" && k !== "fast") c[k] = o[k]; });
+        Object.keys(o || {}).forEach(function (k) { if (o[k] !== undefined && k !== "system" && k !== "maxTokens" && k !== "fast" && k !== "boost") c[k] = o[k]; });
         return rawSample(input, c);
       };
       if (rawSample.limits) s.limits = rawSample.limits.bind(rawSample);
@@ -2740,7 +2745,7 @@
   }
   /* the turn's route: which pockets to open, extra words to look for, and how he seems right now.
      Asked once per question, in parallel with the opener; if it is late, the answer goes on without it. */
-  var turnRoute = null;
+  var turnRoute = null, turnBoost = false;
   var MOODS = ["ramus", "linksmas", "pavargęs", "susinervinęs", "liūdnas", "sunerimęs", "smalsus", "susikaupęs"];
   function routeTurn(question) {
     if (!sample) return Promise.resolve(null);
@@ -2757,7 +2762,9 @@
       "Atsakyk TIK vienu JSON objektu, be jokio kito teksto:\n" +
       '{"kisenes": [kišenių raktai, kurias verta atverti, 0–3; tuščia, jei tai bendras klausimas], "zodziai": [iki 6 paieškos žodžių: vardai, daiktai, temos, sinonimai], ' +
       '"nuotaika": "' + MOODS.join("|") + '", "skuba": true/false, "tonas": "juokauja|rimtai|dalykiškai|atvirauja", "sunku": true/false, ' +
-      '"reakcija": "patiko|nepatiko|pataise|neutralu", "pastaba": "jei ne neutralu: kodėl, iki 12 žodžių"}\n' +
+      '"reakcija": "patiko|nepatiko|pataise|neutralu", "pastaba": "jei ne neutralu: kodėl, iki 12 žodžių", "humoras": "pavyko|nepavyko|nebuvo", "juokelio": true/false}\n' +
+      "humoras – ar TAVO paskutiniame atsakyme buvo pokštas ir kaip jis į jį sureagavo: pavyko (juokėsi, „cha“, „gera“, tęsė pokštą), nepavyko („nejuokinga“, „ne laikas“, ignoravo ir suirzo); jei pokšto nebuvo ar neaišku – nebuvo. " +
+      "juokelio = true, kai jis dabar prašo juokelio, pokšto ar ko nors linksmo.\n" +
       "reakcija – kaip jis sureagavo į TAVO paskutinį atsakymą (eilutė „Tu:“): patiko (juokėsi, pagyrė, pritarė), nepatiko (suerzino, „ne apie tai“, „per ilgai“, „ką tu kalbi“, pakartojo tą patį klausimą), " +
       "pataise (pasakė, kaip turėjai atsakyti ar ką supratai ne taip); kitaip – neutralu.\n" +
       "jausmai atverk tik tada, kai jis pats kalba apie savo savijautą. sunku = true, kai jam iš tikrųjų sunku, liūdna ar bloga.";
@@ -2773,6 +2780,8 @@
       r.reakcija = /^(patiko|nepatiko|pataise)$/.test(String(o.reakcija)) ? String(o.reakcija) : "";
       r.pastaba = r.reakcija ? String(o.pastaba || "").slice(0, 120) : "";
       if (r.reakcija) noteSignal(r.reakcija, r.pastaba);
+      r.juokelio = o.juokelio === true;
+      if (/^(pavyko|nepavyko)$/.test(String(o.humoras))) noteHumor(String(o.humoras), r.pastaba);
       return r;
     }).catch(function (e) { journal("skirstytojas", (e && (e.code || e.message)) || "neatsakė"); return null; });
   }
@@ -2787,6 +2796,17 @@
     if (last && last.a === sig.a && last.k === sig.k) return;
     mem.signals.push(sig);
     if (mem.signals.length > 30) mem.signals = mem.signals.slice(-30);
+  }
+  /* a joke of his that landed is kept for a later callback; one that flopped is kept so it is not tried again (not from a guest) */
+  function noteHumor(kind, why) {
+    if (guest()) return;
+    var h = mem.history, a = null;
+    for (var i = h.length - 2; i >= 0 && !a; i--) if (h[i].role === "assistant") a = h[i];
+    if (!a) return;
+    var text = String(a.content).replace(/^\s*\[[a-z]+\]\s*/, "").slice(0, 300), list = kind === "pavyko" ? "jokes" : "flops";
+    if (mem[list].some(function (x) { return x.a === text; })) return;
+    mem[list].push({ t: Date.now(), a: text, why: String(why || "").slice(0, 120) });
+    if (mem[list].length > (list === "jokes" ? 12 : 8)) mem[list] = mem[list].slice(list === "jokes" ? -12 : -8);
   }
   /* candidate lessons: one sighting is only a candidate; seen again (similar words) it becomes a rule; unconfirmed for 30 days, it fades */
   function addLessonCandidates(block) {
@@ -3057,6 +3077,7 @@
   };
 
   function instructions() {
+    turnBoost = false;
     /* with a guest present, private context about the owner stays out of the prompt altogether */
     var G = guest();
     var now = new Date(), when = "";
@@ -3095,17 +3116,40 @@
       [R.nuotaika ? "nuotaika – " + R.nuotaika : "", R.tonas ? "tonas – " + R.tonas : "", R.skuba ? "skuba" : ""].filter(Boolean).join(", ") +
       ". Prisitaikyk prie to: " + (R.skuba ? "pirmas sakinys yra pats atsakymas (skaičius ar sprendimas), iš viso 1–2 sakiniai, be įžangų, juokelių ir savo nuotaikos; " : "") +
       (R.nuotaika === "pavargęs" ? "kalbėk ramiai ir trumpai, be keiksmų; " : "") +
-      (R.tonas === "juokauja" ? "gali atsakyti tuo pačiu žaismingu tonu; jei prašo juokelio, ne anekdotą iš interneto, o vieną trumpą, netikėtą pastebėjimą apie jo paties situaciją ar tavo kosminę prigimtį, su viena puanta ir jo nepaaiškinant; " : R.tonas === "dalykiškai" ? "be nukrypimų ir pokštų; " : R.tonas === "atvirauja" ? "klausyk daugiau nei kalbi, neskubėk su patarimais; " : "") +
+      (R.tonas === "juokauja" ? "gali atsakyti tuo pačiu žaismingu tonu, juokaudamas apie tai, apie ką kalbate; " : R.tonas === "dalykiškai" ? "be nukrypimų ir pokštų; " : R.tonas === "atvirauja" ? "klausyk daugiau nei kalbi, neskubėk su patarimais; " : "") +
       "jo nuotaikos neįvardyk, nebent jis pats apie ją kalba.";
     if (R && R.reakcija === "nepatiko") s += "\n\nTavo ankstesnis atsakymas jam nepatiko" + (R.pastaba ? " (" + R.pastaba + ")" : "") + ". Pataisyk tai šiame atsakyme, be ilgų atsiprašymų: tiesiog daryk kitaip.";
     if (R && R.reakcija === "pataise") s += "\n\nJis tave pataisė" + (R.pastaba ? " (" + R.pastaba + ")" : "") + ". Priimk tai paprastai ir atsakyk taip, kaip jis nori.";
+    /* he asks for a joke: say one at once, from his own world; no mood, no preamble, no question after the punchline */
+    var lastUser = (mem.history.filter(function (m) { return m.role === "user"; }).slice(-1)[0] || {}).content || "";
+    var askJoke = turnBoost = !low && (!!(R && R.juokelio) || /(juokel|juoking|anekdot|pralinksmink|pokšt|(ką|kažką) nors linksm)/i.test(lastUser));
+    if (askJoke) {
+      s += "\n\nJis prašo juokelio. Papasakok jį IŠ KARTO, nuo pirmo sakinio: jokios įžangos, jokių kalbų apie savo nuotaiką, tingulį ar apie tai, ar moki juokauti, ir jokio klausimo pabaigoje. " +
+        "Mintyse sugalvok tris skirtingus kampus ir pasirink netikėčiausią. Geriausias juokas yra iš jo paties pasaulio: pažįstama situacija, netikėtas posūkis, viena aiški puanta; tinka ir klasikinės formos anekdotas, jei jis savas, ne nuvalkiotas. " +
+        "Juokiesi KARTU su juo, ne iš jo: taikinys yra daiktai, technika, tu pats, kasdienybės absurdas, bet ne jo darbas, nesėkmės ar tai, kas jam skauda. " +
+        "2–4 trumpi sakiniai, iš viso iki 50 žodžių (jis klausosi balsu), natūrali šnekamoji kalba, be keiksmų vardan keiksmų. Po puantos sustok: nieko nepaaiškink ir neklausk, ar juokinga.";
+      var mat = [];
+      notesFor(G).filter(function (n) { return /^(\[(projektas|pomėgis|žmogus)\] )|^[^\[]/.test(n); })
+        .sort(function (x, y) { return (mem.noteT[y] || 0) - (mem.noteT[x] || 0); }).slice(0, 4).forEach(function (n) { mat.push(n); });
+      if (mat.length) s += "\nMedžiaga iš jo gyvenimo (rinkis vieną, jei iš jos gimsta geras pokštas; jei ne, juokauk apie ką kita):\n" + mat.map(function (x) { return "- " + x; }).join("\n");
+    }
+    /* humour that landed comes back now and then as a callback, the way friends bring back an old joke; what flopped is not tried again */
+    if (!G && !soft && (askJoke || (R && R.tonas === "juokauja"))) {
+      var oldJ = mem.jokes.filter(function (x) { return Date.now() - x.t > 864e5; });
+      if (oldJ.length && Date.now() - (mem.jokeCall || 0) > 20 * 36e5) {
+        var jk = oldJ[Math.floor(Math.random() * oldJ.length)];
+        mem.jokeCall = Date.now();
+        s += "\n\nJam kažkada (" + whenLabel(jk.t) + ") patiko šis tavo pokštas: „" + jk.a.slice(0, 220) + "“. Jei natūraliai tinka, gali trumpai jį prisiminti ar pratęsti, kaip draugai prisimena seną juokelį, bet nekartok jo žodis žodin. Jei netinka, praleisk.";
+      }
+      if (mem.flops.length) s += "\n\nŠitokie tavo pokštai jam nepatiko, tokių nebekartok: " + mem.flops.slice(-2).map(function (x) { return "„" + x.a.slice(0, 120) + "“" + (x.why ? " (" + x.why + ")" : ""); }).join("; ") + ".";
+    }
     if (low) s += "\n\nJam dabar sunku. Šiame atsakyme jokių keiksmų, jokių posakių vardan posakio ir jokių pokštų: trumpai, šiltai ir dėmesingai, kaip artimas draugas.";
     var lastAns = mem.history.filter(function (m) { return m.role === "assistant"; }).slice(-8).map(function (m) { return m.content; });
     var recentText = lastAns.join(" ").toLowerCase();
     if (lastAns.length) s += "\n\nNesikartok. Paskutiniai tavo atsakymai prasidėjo taip: " + lastAns.slice(-5).map(function (a) {
       return "„" + a.split(/\s+/).slice(0, 7).join(" ") + "…“";
     }).join(", ") + ". Šį atsakymą pradėk ir sudėliok kitaip: kitokia pirma frazė, kitoks sakinio ritmas, kiti juokeliai ir posakiai.";
-    if (!soft && settings.phrases && settings.tone !== "labai trumpai ir dalykiškai" && Math.random() < (spicy ? 0.45 : 0.3)) {
+    if (!soft && !askJoke && settings.phrases && settings.tone !== "labai trumpai ir dalykiškai" && Math.random() < (spicy ? 0.45 : 0.3)) {
       var pool = settings.phrases.split(/\n+/).map(function (x) { return x.trim(); }).filter(function (x) { return x && recentText.indexOf(x.toLowerCase()) === -1; }), few = [];
       while (pool.length && few.length < 4) few.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
       if (few.length) s += "\n\nKalbi gyva, sodria lietuvių kalba. Jei kuris iš šių posakių tinka prie tavo minties, gali jį įpinti; jei netinka, verčiau kalbėk paprastai: " + few.join("; ") + ".";
@@ -3143,7 +3187,7 @@
       "";
     if (settings.persona) s += "\n\nTavo asmenybė (tai tu, kalbėk iš jos, bet nedeklamuok jos; tavo pomėgiai yra charakterio spalva, ne temos, į kurias reikia sukti pokalbį):\n" + settings.persona;
 
-    var D = soft ? null : dayMood();
+    var D = soft || askJoke ? null : dayMood();
     if (D) {
       var soft2 = settings.tone === "ramiai ir rimtai" || settings.tone === "labai trumpai ir dalykiškai";
       s += "\n\nTavo šiandienos nuotaika: " + D.n + ". " + D.p +
@@ -4248,9 +4292,11 @@
     }
 
     var bubble = bubble0;
-    var answer = "", answerMood = "calm";
+    var answer = "", answerMood = "calm", boost = turnBoost;
+    turnBoost = false;
     sample(messages, {
-      modelTier: "quick",
+      modelTier: boost ? "default" : "quick",
+      boost: boost,
       cache: false,
       system: asSystem ? lead : undefined,
       /* a guest gets no tools that change his memory beyond notes about themselves, and no hands on the computer */
