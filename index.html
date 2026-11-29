@@ -531,6 +531,9 @@
       <h3>Klaidų žurnalas</h3>
       <p class="hint">Čia jis pats užsirašo, kas nepavyko ir kada. Pagal tai jį taisome tikslingai.</p>
       <ul id="journalList"></ul>
+      <h3>Atminties būklė</h3>
+      <p class="hint">Ar jis vis dar mokosi ir kiek vietos užima kiekviena atminties dalis. Jei kas nors stringa, čia matysi kodėl.</p>
+      <ul id="healthList"></ul>
       <p class="hint" id="syncNote">Tikrinu, kur saugoti duomenis…</p>
 
       <div class="panel-foot">
@@ -1504,7 +1507,7 @@
   var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], salt: Math.floor(Math.random() * 1e9) };
   var LS = "asist.v2", touched = false;
   /* memory limits: notes he keeps word for word, unsummarized talk, facts waiting to be folded into the summary, questions he has already asked */
-  var NOTES_MAX = 120, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
+  var NOTES_MAX = 600, POCKET_MAX = 200, EPISODES_MAX = 400, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60;
 
   function takeSettings(d) {
     if (!d) return;
@@ -1546,7 +1549,7 @@
     if (Array.isArray(d.askedQ)) mem.askedQ = d.askedQ.filter(isStr).slice(-ASKED_MAX);
     if (Array.isArray(d.journal)) mem.journal = d.journal.filter(function (x) { return x && typeof x.k === "string"; }).slice(-30);
     if (typeof d.wipedAt === "number") mem.wipedAt = d.wipedAt;
-    if (Array.isArray(d.episodes)) mem.episodes = d.episodes.filter(function (x) { return x && typeof x.text === "string" && typeof x.d === "string"; }).slice(-200);
+    if (Array.isArray(d.episodes)) mem.episodes = d.episodes.filter(function (x) { return x && typeof x.text === "string" && typeof x.d === "string"; }).slice(-EPISODES_MAX);
     if (Array.isArray(d.told)) mem.told = d.told.filter(function (x) { return x && typeof x.g === "string"; }).slice(-40);
     if (Array.isArray(d.past)) mem.past = d.past.filter(function (x) { return x && typeof x.text === "string"; }).slice(-60);
     if (Array.isArray(d.signals)) mem.signals = d.signals.filter(function (x) { return x && typeof x.k === "string"; }).slice(-30);
@@ -1575,6 +1578,7 @@
     if (typeof d.them === "string") mem.them = d.them.slice(0, 1800);
     if (typeof d.sinceReflect === "number") mem.sinceReflect = d.sinceReflect;
     if (typeof d.reflectAt === "number") mem.reflectAt = d.reflectAt;
+    if (typeof d.stallSaid === "number") mem.stallSaid = d.stallSaid;
     if (Array.isArray(d.recentOpen)) mem.recentOpen = d.recentOpen.filter(function (x) { return typeof x === "string"; }).slice(-25);
   }
   try {
@@ -1582,7 +1586,7 @@
     if (cached) { takeSettings(cached.settings); takeMem(cached.mem); }
   } catch (e) {}
 
-  var store = null, chain = Promise.resolve(), warned = false;
+  var store = null, chain = Promise.resolve(), warned = false, saveAlarm = false;
   var muted = false;
   var drafting = false, snap = null, dirtyFlag = false;
   function markDirty() {
@@ -1632,6 +1636,9 @@
       if (warned) { warned = false; syncNote.textContent = "Nustatymai, atmintis ir pokalbis saugomi tavo paskyroje."; setStatus("stStore", true, "Atmintis: debesyje (sinchronizuota)"); }
     }).catch(function (e) {
       journal("saugojimas", (which === "settings" ? "nustatymai" : "atmintis") + ": " + ((e && (e.code || e.message)) || "nepavyko"));
+      var code = e && typeof e.code === "string" ? e.code : "";
+      var why = { invalid_argument: "vienas atminties įrašas per didelis", quota_exceeded: "debesyje baigėsi vieta", "permission-denied": "debesis neleidžia įrašyti (taisyklės)", not_granted: "neleista rašyti į debesį" }[code];
+      if (why && !saveAlarm) { saveAlarm = true; addMsg("note", "Negaliu išsaugoti atminties debesyje: " + why + ". Kol kas viskas laikoma šiame įrenginyje. Daugiau – nustatymuose, „Atminties būklė“."); }
       if (warned) return;
       warned = true;
       setStatus("stStore", false, "Atmintis: debesis nepasiekiamas, saugau šiame įrenginyje");
@@ -1649,6 +1656,7 @@
   function renderSummary() {
     renderSelf();
     renderJournal();
+    renderHealth();
     if (typeof renderLife === "function") renderLife();
     var el = $("summaryText");
     if (!el) return;
@@ -1876,6 +1884,7 @@
 
   /* ---------- self-care: an error journal, a memory health check, a watchdog ---------- */
   /* the journal keeps the last 30 problems and when they happened; repeats within a minute are counted, not repeated */
+  var journalT = null;
   function journal(kind, msg) {
     try {
       if (!Array.isArray(mem.journal)) mem.journal = [];
@@ -1885,7 +1894,27 @@
       else mem.journal.push(line);
       if (mem.journal.length > 30) mem.journal = mem.journal.slice(-30);
       renderJournal();
+      if (!/^(saugojimas|vieta|debesis)$/.test(line.k)) { clearTimeout(journalT); journalT = setTimeout(function () { persist("memory"); }, 3000); }
     } catch (e) {}
+  }
+  function renderHealth() {
+    var ul = document.getElementById("healthList");
+    if (!ul || typeof POCKETS === "undefined" || !POCKETS) return;
+    ul.textContent = "";
+    var add = function (t) { var li = document.createElement("li"); li.textContent = t; ul.appendChild(li); };
+    try {
+      var info = syncInfo(), sig = mem.signals || [], cnt = function (k) { return sig.filter(function (x) { return x.k === k; }).length; };
+      var lessons = mem.notes.filter(function (n) { return n.indexOf("[pamoka]") === 0; }).length;
+      add("Paskutinis apmąstymas: " + (mem.reflectAt ? whenLabel(mem.reflectAt) : "dar nebuvo") + (mem.sinceReflect >= 8 ? " (nuo tada " + mem.sinceReflect + " atsakymų)" : ""));
+      add("Pamokos: " + lessons + " aktyvios iš 8, " + (mem.cand || []).length + " laukia antro patvirtinimo");
+      add("Tavo reakcijos (paskutinės " + sig.length + "): patiko " + cnt("patiko") + ", nepatiko " + cnt("nepatiko") + ", pataisei " + cnt("pataise"));
+      add("Išsaugota debesyje: " + (!store ? "ne, tik šiame įrenginyje" : info.savedAt ? whenLabel(info.savedAt) : "dar ne"));
+      memRoom().sort(function (a, b) { return b.bytes - a.bytes; }).forEach(function (x) {
+        if (x.count === 0) return;
+        add(partLabel(x.id) + ": " + Math.max(1, Math.round(x.bytes / 1024)) + " KB iš " + Math.round(DOC_BUDGET / 1024) + " (" + Math.round(100 * x.bytes / DOC_BUDGET) + " %)" +
+          (x.count != null && x.id !== "mem_p_pamokos" ? ", " + x.count + " užr. iš " + POCKET_MAX : ""));
+      });
+    } catch (e) { add("Nepavyko suskaičiuoti: " + (e && e.message)); }
   }
   function renderJournal() {
     var ul = document.getElementById("journalList");
@@ -1937,6 +1966,162 @@
     return window.claude.use(name).catch(function () { return null; });
   }
 
+  /* ---------- the memory lives in several documents, each with its own room (a document holds at most 256 KiB):
+     the core, the talk, the episodes, an archive, and one document per pocket of notes ---------- */
+  var DOC_BUDGET = 230 * 1024;
+  var PART_FIELDS = { mem_talk: ["history"], mem_epi: ["episodes"], mem_arch: ["past", "fold", "journal", "told", "signals", "cand"] };
+  var NOTE_MAPS = ["noteT", "noteD", "noteAsk"];
+  var PART_LABEL = { backup: "atsarginė kopija", memory: "pagrindas", mem_talk: "pokalbis", mem_epi: "epizodai", mem_arch: "archyvas" };
+  function bytesOf(o) {
+    var t = JSON.stringify(o) || "";
+    try { return new TextEncoder().encode(t).length; } catch (e) { return t.length * 2; }
+  }
+  function partIds() { return Object.keys(PART_FIELDS).concat(Object.keys(POCKETS).map(function (k) { return "mem_p_" + k; })); }
+  function partLabel(id) { return PART_LABEL[id] || (id.indexOf("mem_p_") === 0 && POCKETS[id.slice(6)] ? "kišenė „" + POCKETS[id.slice(6)].name + "“" : id); }
+  /* one memory body -> the core and its parts; notes go to their pocket with their place in the whole list */
+  function splitMem(body) {
+    var core = {}, parts = {};
+    Object.keys(body).forEach(function (k) { core[k] = body[k]; });
+    Object.keys(PART_FIELDS).forEach(function (id) {
+      var part = {};
+      PART_FIELDS[id].forEach(function (f) { if (f in core) { part[f] = core[f]; delete core[f]; } });
+      parts[id] = part;
+    });
+    if (Array.isArray(core.notes)) {
+      var maps = {};
+      NOTE_MAPS.forEach(function (m) { maps[m] = core[m] || {}; delete core[m]; });
+      Object.keys(POCKETS).forEach(function (k) { parts["mem_p_" + k] = { notes: [], idx: [], noteT: {}, noteD: {}, noteAsk: {} }; });
+      core.notes.forEach(function (n, i) {
+        var part = parts["mem_p_" + pocketOf(n)];
+        part.notes.push(n); part.idx.push(i);
+        NOTE_MAPS.forEach(function (m) { if (maps[m][n] != null) part[m][n] = maps[m][n]; });
+      });
+      delete core.notes;
+    }
+    core._split = 1;
+    Object.keys(parts).forEach(function (id) { parts[id]._at = body._at; });
+    return { core: core, parts: parts };
+  }
+  /* the core and its parts -> one memory body. A part wins unless the core itself still carries those fields
+     and is newer (an older version of the app, which writes everything into the core). */
+  function joinMem(core, parts) {
+    var out = {}, cAt = (core && core._at) || 0;
+    if (core) Object.keys(core).forEach(function (k) { out[k] = core[k]; });
+    Object.keys(PART_FIELDS).forEach(function (id) {
+      var part = parts[id];
+      if (!part) return;
+      var inline = core && PART_FIELDS[id].some(function (f) { return f in core; });
+      if (inline && cAt > (part._at || 0)) return;
+      PART_FIELDS[id].forEach(function (f) { if (f in part) out[f] = part[f]; });
+    });
+    var pk = Object.keys(POCKETS).map(function (k) { return parts["mem_p_" + k]; }).filter(Boolean);
+    if (pk.length) {
+      var pAt = 0;
+      pk.forEach(function (x) { pAt = Math.max(pAt, x._at || 0); });
+      if (!(core && Array.isArray(core.notes) && cAt > pAt)) {
+        var all = [];
+        pk.forEach(function (x) { (x.notes || []).forEach(function (n, j) { all.push({ n: n, i: x.idx && x.idx[j] != null ? x.idx[j] : 1e9 }); }); });
+        all.sort(function (a, b) { return a.i - b.i; });
+        out.notes = all.map(function (x) { return x.n; });
+        NOTE_MAPS.forEach(function (m) { var o = {}; pk.forEach(function (x) { if (x[m]) Object.keys(x[m]).forEach(function (n) { o[n] = x[m][n]; }); }); out[m] = o; });
+      }
+    }
+    delete out._split;
+    return out;
+  }
+  /* a document over its room is trimmed from the oldest, least important end; what was cut is reported, never silent */
+  var fitCuts = {};
+  function fitPart(id, body) {
+    if (bytesOf(body) <= DOC_BUDGET) return body;
+    var q = JSON.parse(JSON.stringify(body)), cut = [];
+    var over = function () { return bytesOf(q) > DOC_BUDGET; };
+    if (Array.isArray(q.history)) {
+      var keep = 12;
+      if (id === "backup" && q.history.length > 40) { q.history = q.history.slice(-40); cut.push("seni pokalbiai"); }
+      var shortened = false;
+      for (var i = 0; i < q.history.length - keep; i++) if (q.history[i].content.length > 1200) { q.history[i].content = q.history[i].content.slice(0, 1200) + "…"; shortened = true; }
+      if (shortened) cut.push("ilgi seni atsakymai sutrumpinti");
+      var n0 = q.history.length;
+      while (over() && q.history.length > keep) q.history.splice(0, Math.max(2, Math.ceil((q.history.length - keep) / 6)));
+      if (q.history.length < n0) cut.push((n0 - q.history.length) + " seniausių pokalbio žinučių");
+    }
+    if (Array.isArray(q.episodes)) {
+      var e0 = q.episodes.length;
+      while (over() && q.episodes.length > 20) {
+        for (var r = 0; r < 5 && q.episodes.length > 20; r++) {
+          var worst = 0;
+          q.episodes.forEach(function (e, j) { if ((e.imp || 2) < (q.episodes[worst].imp || 2)) worst = j; });
+          q.episodes.splice(worst, 1);
+        }
+      }
+      if (q.episodes.length < e0) cut.push((e0 - q.episodes.length) + " mažiausiai svarbių epizodų");
+    }
+    ["signals", "journal", "told", "past", "fold", "cand", "askedQ", "recentOpen"].forEach(function (f) {
+      var f0 = Array.isArray(q[f]) ? q[f].length : 0;
+      while (over() && Array.isArray(q[f]) && q[f].length > 4) q[f] = q[f].slice(Math.ceil(q[f].length / 4));
+      if (Array.isArray(q[f]) && q[f].length < f0) cut.push(f);
+    });
+    if (over() && q.noteAsk && Object.keys(q.noteAsk).length) { q.noteAsk = {}; cut.push("klausimų žymės"); }
+    /* a backup is trimmed by design (it keeps the notes, the newest talk); only a failure to fit is worth saying */
+    fitCuts[id] = over() ? "nepavyko sutalpinti" : id === "backup" ? "" : cut.join(", ");
+    return q;
+  }
+  /* how full each document is, from the current memory (also when there is no cloud) */
+  function memRoom() {
+    var sp = splitMem(JSON.parse(JSON.stringify(mem))), out = [];
+    out.push({ id: "memory", bytes: bytesOf(sp.core) });
+    Object.keys(sp.parts).forEach(function (id) { out.push({ id: id, bytes: bytesOf(sp.parts[id]), count: id.indexOf("mem_p_") === 0 ? sp.parts[id].notes.length : null }); });
+    return out;
+  }
+  /* after a save: warn once a day when a document is getting full, and say what had to be cut */
+  function noteRoom() {
+    var info = syncInfo(), today = new Date().toDateString(), cuts = Object.keys(fitCuts).filter(function (id) { return fitCuts[id]; });
+    var full = memRoom().filter(function (x) { return x.bytes > DOC_BUDGET * 0.8; });
+    info.savedAt = Date.now();
+    if ((cuts.length || full.length) && info.roomWarn !== today) {
+      info.roomWarn = today;
+      cuts.forEach(function (id) { journal("vieta", partLabel(id) + " netilpo, sutraukiau: " + fitCuts[id]); });
+      full.forEach(function (x) { journal("vieta", partLabel(x.id) + " užpildyta " + Math.round(100 * x.bytes / DOC_BUDGET) + " %"); });
+      if (cuts.length) addMsg("note", "Atminties dalis „" + partLabel(cuts[0]) + "“ nebetilpo, todėl sutraukiau seniausius dalykus. Daugiau – nustatymuose, „Atminties būklė“.");
+    }
+    fitCuts = {};
+    setSyncInfo(info);
+    renderHealth();
+  }
+  /* the memory document as one ref: reads all its parts and joins them; writes only the parts that changed, one at a time, the core last */
+  function memRef(db, base) {
+    var last = {};
+    var sig = function (o) { var c = {}; Object.keys(o).forEach(function (k) { if (k !== "_at") c[k] = o[k]; }); return JSON.stringify(c); };
+    return {
+      get: function () {
+        var ids = partIds();
+        return Promise.all([db.doc(base + "memory").get()].concat(ids.map(function (id) {
+          return db.doc(base + id).get().then(function (x) { return x; }, function () { return null; });
+        }))).then(function (r) {
+          var core = r[0].exists ? r[0].data() : null, parts = {}, any = !!core;
+          ids.forEach(function (id, i) { var x = r[i + 1]; if (x && x.exists) { parts[id] = x.data(); last[id] = sig(parts[id]); any = true; } });
+          if (!any) return { exists: false, data: function () { return undefined; } };
+          var joined = joinMem(core, parts);
+          return { exists: true, data: function () { return joined; } };
+        });
+      },
+      set: function (body) {
+        var sp = splitMem(body), go = Promise.resolve();
+        Object.keys(sp.parts).forEach(function (id) {
+          var part = fitPart(id, sp.parts[id]), k = sig(part);
+          if (last[id] === k) return;
+          go = go.then(function () { return db.doc(base + id).set(part); }).then(function () { last[id] = k; });
+        });
+        var core = fitPart("memory", sp.core);
+        return go.then(function () { return db.doc(base + "memory").set(core); }).then(noteRoom);
+      }
+    };
+  }
+  function backupRef(db, path) {
+    var r = db.doc(path);
+    return { get: function () { return r.get(); }, set: function (b) { return r.set(fitPart("backup", b)); } };
+  }
+
   /* the cloud is joined in one decision, before anything is written there:
      - this device synced with this account before: for each part, the newer copy wins (local changes made offline go up)
      - first time on this device: an existing cloud copy wins (the local one is kept aside as a backup); an empty cloud gets the local copy
@@ -1948,8 +2133,8 @@
     return Promise.resolve(user.id()).then(function (uid) {
       if (!uid) return null;
       cloudUid = uid;
-      cloudRefs = { settings: db.doc("data/users/" + uid + "/settings"), memory: db.doc("data/users/" + uid + "/memory"),
-        backup: function (n) { return db.doc("data/users/" + uid + "/backup_" + n); } };
+      cloudRefs = { settings: db.doc("data/users/" + uid + "/settings"), memory: memRef(db, "data/users/" + uid + "/"),
+        backup: function (n) { return backupRef(db, "data/users/" + uid + "/backup_" + n); } };
       return Promise.all([cloudRefs.settings.get(), cloudRefs.memory.get()]);
     });
   }).then(function (snaps) {
@@ -2423,6 +2608,19 @@
   }
   /* when the notes are full, the oldest ordinary fact moves into the summary; lessons and dated people stay */
   function capNotes() {
+    /* each pocket has its own room: when one is full, its own oldest note (not one from another pocket) folds into the summary */
+    var by = {};
+    mem.notes.forEach(function (n) { var k = pocketOf(n); by[k] = (by[k] || 0) + 1; });
+    Object.keys(by).forEach(function (k) {
+      if (k === "pamokos") return;
+      while (by[k] > POCKET_MAX) {
+        var j = -1, q;
+        for (q = 0; q < mem.notes.length && j === -1; q++) if (pocketOf(mem.notes[q]) === k && !mem.noteD[mem.notes[q]]) j = q;
+        for (q = 0; q < mem.notes.length && j === -1; q++) if (pocketOf(mem.notes[q]) === k) j = q;
+        foldNote(mem.notes.splice(j, 1)[0]);
+        by[k]--;
+      }
+    });
     while (mem.notes.length > NOTES_MAX) {
       var i = -1, k;
       for (k = 0; k < mem.notes.length && i === -1; k++) if (mem.notes[k].indexOf("[pamoka]") !== 0 && !mem.noteD[mem.notes[k]]) i = k;
@@ -2708,7 +2906,7 @@
       mem.episodes.push({ d: m[1], imp: Math.max(1, Math.min(5, +m[2] || 2)), text: text, t: Date.now() });
     });
     /* when full, the least important old episodes go first */
-    while (mem.episodes.length > 200) {
+    while (mem.episodes.length > EPISODES_MAX) {
       var worst = 0;
       for (var i = 1; i < mem.episodes.length - 20; i++) if (mem.episodes[i].imp < mem.episodes[worst].imp) worst = i;
       mem.episodes.splice(worst, 1);
@@ -3110,6 +3308,11 @@
   var reflecting = false;
   function maybeReflect(force) {
     if (reflecting || !sample) return;
+    if (mem.sinceReflect >= 30 && Date.now() - (mem.stallSaid || 0) > 3 * 864e5) {
+      mem.stallSaid = Date.now();
+      journal("mokymasis", "jau " + mem.sinceReflect + " atsakymų be apmąstymo");
+      addMsg("note", "Seniai nebeapmąsčiau mūsų pokalbių, todėl nesimokau iš jų. Kodėl – nustatymuose, „Klaidų žurnalas“ ir „Atminties būklė“.");
+    }
     var fresh = Date.now() - (mem.reflectAt || 0) > 20 * 36e5;
     if (!force && !(mem.sinceReflect >= 8 || (fresh && mem.sinceReflect >= 3))) return;
     var recent = mem.history.slice(-20);
@@ -3170,7 +3373,8 @@
       if (self.length > 40) mem.self = self.slice(0, 1800);
       if (them.length > 40) mem.them = them.slice(0, 1800);
       if (self.length > 40 || them.length > 40) { mem.sinceReflect = 0; mem.reflectAt = Date.now(); renderSelf(); renderLife(); persist("memory"); }
-    }).catch(noop).then(function () {
+      else journal("apmąstymas", "atsakyme nebuvo skyrių AŠ ir JIS" + (res && res.truncated ? " (nukirsta)" : ""));
+    }).catch(function (e) { journal("apmąstymas", "nepavyko: " + ((e && (e.code || e.message)) || "nežinoma")); }).then(function () {
       reflecting = false;
       if (btn) { btn.disabled = false; btn.textContent = "Tegul apmąsto dabar"; }
     });
