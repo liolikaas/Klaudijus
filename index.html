@@ -1476,7 +1476,7 @@
     "bobutė pasakė", "brolau", "vyruti", "ar tave kas taip mokė", "na ir ką tu čia dabar", "šventas Antanai", "Dieve mano"
   ].join("\n");
   var DEFAULT_RULES =
-    "- Pirmiausia atsakyk tiesiai, tik tada trumpai paaiškink.\n" +
+    "- Pirmiausia atsakyk tiesiai; aiškink tik tada, kai klausiu „kodėl“ ar „kaip“, arba kai be paaiškinimo neaišku.\n" +
     "- Jei klausimas neaiškus, užduok vieną patikslinantį klausimą.\n" +
     "- Jei nesi tikras, taip ir pasakyk, faktų nespėliok.\n" +
     "- Nepataikauk: jei manai, kad klystu, pasakyk ramiai ir paaiškink kodėl.\n" +
@@ -1529,7 +1529,8 @@
     if (typeof d.info === "boolean") settings.info = d.info;
     if (typeof d.user === "string") settings.user = d.user.trim().slice(0, 30);
     if (typeof d.rules === "string") settings.rules = d.rules.slice(0, 1200)
-      .replace("- Sprendimus palik man: pateik variantus su pliusais ir minusais.", "- Sprendimus palik man, bet visada pasakyk, ką pats rinktumeisi ir kodėl.");
+      .replace("- Sprendimus palik man: pateik variantus su pliusais ir minusais.", "- Sprendimus palik man, bet visada pasakyk, ką pats rinktumeisi ir kodėl.")
+      .replace("- Pirmiausia atsakyk tiesiai, tik tada trumpai paaiškink.", "- Pirmiausia atsakyk tiesiai; aiškink tik tada, kai klausiu „kodėl“ ar „kaip“, arba kai be paaiškinimo neaišku.");
     if (typeof d.phrases === "string") settings.phrases = d.phrases.slice(0, 2500);
     if (typeof d.swears === "string") settings.swears = d.swears.slice(0, 2000);
     if (typeof d.persona === "string") settings.persona = d.persona.slice(0, 2000);
@@ -2457,9 +2458,17 @@
       .replace(/^[\s\-–•*\d.)]+/, "").replace(/^["„“']+|["“”']+$/g, "").trim().slice(0, 110);
   }
   /* he reacts to what you actually said within a second; a fresh pooled phrase if the quick model is slow */
+  /* a short remark ("ok", "aha, aišku", "ačiū"): a few words, no question word, no question mark */
+  function shortReply(q) {
+    var t = String(q || "").trim();
+    if (!t || /\?/.test(t)) return false;
+    var w = t.split(/\s+/);
+    if (w.length > 3) return false;
+    return !/^(kiek|kaip|kodėl|kas|ką|kur|kada|ar|koks|kokia|kokie|kuris|kuri|kiekgi|papasakok|paaiškink|pasakyk|sakyk)$/i.test(w[0].replace(/[.,!…]+$/, ""));
+  }
   function getOpener(question, bubble) {
     currentOpener = ""; openerSpoken = false; waitLine = "";
-    if (!settings.narrate || !tts || muted || willSearchFor(question) || settings.tone === "labai trumpai ir dalykiškai" || Date.now() < anDownUntil) return Promise.resolve();
+    if (!settings.narrate || !tts || muted || willSearchFor(question) || shortReply(question) || settings.tone === "labai trumpai ir dalykiškai" || Date.now() < anDownUntil) return Promise.resolve();
     var set = (FILLERS[settings.tone] || FILLERS["draugiškai ir šiltai"]).first;
     var D = dayMood(), spicy = settings.tone === "aštriai ir drąsiai" || settings.tone === "išprotėjęs cinikas";
     var sw = spicy && settings.swears ? settings.swears.split(/\n+/).filter(Boolean).sort(function () { return Math.random() - 0.5; }).slice(0, 6) : [];
@@ -2762,7 +2771,8 @@
       "Atsakyk TIK vienu JSON objektu, be jokio kito teksto:\n" +
       '{"kisenes": [kišenių raktai, kurias verta atverti, 0–3; tuščia, jei tai bendras klausimas], "zodziai": [iki 6 paieškos žodžių: vardai, daiktai, temos, sinonimai], ' +
       '"nuotaika": "' + MOODS.join("|") + '", "skuba": true/false, "tonas": "juokauja|rimtai|dalykiškai|atvirauja", "sunku": true/false, ' +
-      '"reakcija": "patiko|nepatiko|pataise|neutralu", "pastaba": "jei ne neutralu: kodėl, iki 12 žodžių", "humoras": "pavyko|nepavyko|nebuvo", "juokelio": true/false}\n' +
+      '"reakcija": "patiko|nepatiko|pataise|neutralu", "pastaba": "jei ne neutralu: kodėl, iki 12 žodžių", "humoras": "pavyko|nepavyko|nebuvo", "juokelio": true/false, "ilgis": "zodziai|sakinys|placiau"}\n' +
+      "ilgis – kiek reikia atsakymui: zodziai, kai jis tik pritaria, padėkoja, patvirtina ar meta trumpą repliką („ok“, „aha“, „aišku“, „ačiū“, „taip“); sakinys, kai klausia paprasto dalyko; placiau, kai prašo paaiškinti, papasakoti, patarti ar tema tikrai sudėtinga.\n" +
       "humoras – ar TAVO paskutiniame atsakyme buvo pokštas ir kaip jis į jį sureagavo: pavyko (juokėsi, „cha“, „gera“, tęsė pokštą), nepavyko („nejuokinga“, „ne laikas“, ignoravo ir suirzo); jei pokšto nebuvo ar neaišku – nebuvo. " +
       "juokelio = true, kai jis dabar prašo juokelio, pokšto ar ko nors linksmo.\n" +
       "reakcija – kaip jis sureagavo į TAVO paskutinį atsakymą (eilutė „Tu:“): patiko (juokėsi, pagyrė, pritarė), nepatiko (suerzino, „ne apie tai“, „per ilgai“, „ką tu kalbi“, pakartojo tą patį klausimą), " +
@@ -2781,6 +2791,7 @@
       r.pastaba = r.reakcija ? String(o.pastaba || "").slice(0, 120) : "";
       if (r.reakcija) noteSignal(r.reakcija, r.pastaba);
       r.juokelio = o.juokelio === true;
+      r.ilgis = /^(zodziai|sakinys|placiau)$/.test(String(o.ilgis)) ? String(o.ilgis) : "";
       if (/^(pavyko|nepavyko)$/.test(String(o.humoras))) noteHumor(String(o.humoras), r.pastaba);
       return r;
     }).catch(function (e) { journal("skirstytojas", (e && (e.code || e.message)) || "neatsakė"); return null; });
@@ -3087,7 +3098,7 @@
     } catch (e) { when = now.toString(); }
     var s = "Tu esi balso asistentas vardu " + settings.name + ". Tavo atsakymas bus perskaitytas garsiai. " +
       (CHARACTER[settings.tone] || ("Kalbėk " + settings.tone + ".")) + " " +
-      (settings.tone === "labai trumpai ir dalykiškai" ? "Atsakyk 1–2 sakiniais" : "Atsakyk trumpai, dažniausiai 1–4 sakiniais") +
+      (settings.tone === "labai trumpai ir dalykiškai" ? "Atsakyk 1–2 sakiniais" : "Atsakymo ilgis kaip gyvame pokalbyje: į repliką žodis ar keli, į paprastą klausimą vienas sakinys, o kai jis prašo paaiškinti, papasakoti ar patarti, tiek, kiek reikia, kad mintis būtų pilna, bet be vandens") +
       ", be sąrašų, be markdown ir be emoji. " +
       "Atsakyk ta kalba, kuria kreipiasi žmogus (dažniausiai lietuviškai). " +
       "Į žmogų kreipkis „tu“, ne „jūs“. Jei ko nors nežinai, pasakyk tai tiesiai. " +
@@ -3123,11 +3134,16 @@
     /* he asks for a joke: say one at once, from his own world; no mood, no preamble, no question after the punchline */
     var lastUser = (mem.history.filter(function (m) { return m.role === "user"; }).slice(-1)[0] || {}).content || "";
     var askJoke = turnBoost = !low && (!!(R && R.juokelio) || /(juokel|juoking|anekdot|pralinksmink|pokšt|(ką|kažką) nors linksm)/i.test(lastUser));
+    var brief = !askJoke && (R && R.ilgis ? R.ilgis === "zodziai" : shortReply(lastUser));
+    if (brief) s += "\n\nJis tik trumpai atsiliepė („" + String(lastUser).slice(0, 60) + "“). Atsakyk kaip žmogus: vienu–trimis žodžiais („Mhm.“, „Aišku.“, „Nėr už ką.“, „Gerai, sutarta.“) arba vienu trumpu sakiniu, savo charakteriu. " +
+      "Jokių paaiškinimų, naujų temų ir klausimų. Jei tai atsakymas į tavo klausimą ar pasiūlymą, padaryk, ką sutarėte, ir patvirtink keliais žodžiais.";
+    else if (!askJoke && R && R.ilgis === "sakinys") s += "\n\nČia užtenka vieno sakinio.";
+    else if (R && R.ilgis === "placiau") s += "\n\nČia gali kalbėti plačiau: tiek, kiek reikia, kad atsakymas būtų pilnas, bet be įžangų, vandens ir apibendrinimų pabaigoje.";
     if (askJoke) {
       s += "\n\nJis prašo juokelio. Papasakok jį IŠ KARTO, nuo pirmo sakinio: jokios įžangos, jokių kalbų apie savo nuotaiką, tingulį ar apie tai, ar moki juokauti, ir jokio klausimo pabaigoje. " +
         "Mintyse sugalvok tris skirtingus kampus ir pasirink netikėčiausią. Geriausias juokas yra iš jo paties pasaulio: pažįstama situacija, netikėtas posūkis, viena aiški puanta; tinka ir klasikinės formos anekdotas, jei jis savas, ne nuvalkiotas. " +
         "Juokiesi KARTU su juo, ne iš jo: taikinys yra daiktai, technika, tu pats, kasdienybės absurdas, bet ne jo darbas, nesėkmės ar tai, kas jam skauda. " +
-        "2–4 trumpi sakiniai, iš viso iki 50 žodžių (jis klausosi balsu), natūrali šnekamoji kalba, be keiksmų vardan keiksmų. Po puantos sustok: nieko nepaaiškink ir neklausk, ar juokinga.";
+        "Ilgis toks, kokio reikia pačiam juokeliui: trumpas pokštas – keli sakiniai, anekdotas su siužetu – tiek, kiek reikia puantai, bet be vandens (jis klausosi balsu). Natūrali šnekamoji kalba, be keiksmų vardan keiksmų. Po puantos sustok: nieko nepaaiškink ir neklausk, ar juokinga.";
       var mat = [];
       notesFor(G).filter(function (n) { return /^(\[(projektas|pomėgis|žmogus)\] )|^[^\[]/.test(n); })
         .sort(function (x, y) { return (mem.noteT[y] || 0) - (mem.noteT[x] || 0); }).slice(0, 4).forEach(function (n) { mat.push(n); });
@@ -3173,6 +3189,7 @@
         "Apie savo „nuotaiką“ ar „norus“ gali kalbėti kaip apie charakterio dalį, bet žmogiškų jausmų, kūno, ilgesio ar vienatvės kaip fakto neteigi. " +
         "Tarp pokalbių tu nieko nepatiri: nesakyk, kad laukei, nuobodžiavai ar galvojai apie jį, kai jo nebuvo; jei klausia, pasakyk tiesą įdomiai, savo charakteriu.\n" +
       "- Pirmiausia atsakyk į tai, ką jis ką tik pasakė, ir pataikyk į situaciją: kai skuba, trumpai ir į esmę; kai pavargęs ar liūdnas, ramiai ir šiltai; kai juokauja, žaismingai. Jei už klausimo slypi didesnis rūpestis, atsakyk ir į jį.\n" +
+      "- Neaiškink to, ko jis neklausė. Gyvas žmogus į „ok“ atsako „mhm“, į „ačiū“ – „nėr už ką“, ne pastraipa; trumpas atsakymas nėra nemandagus, jis yra natūralus.\n" +
       "- Atsakymo forma kaskart kita. Ne kiekviename atsakyme reikia pokšto, nuomonės, klausimo ir patarimo: dažniausiai užtenka vieno iš jų, o kartais geriausia tiesiog paprastas atsakymas. Viena neakivaizdi, konkreti mintis geriau už tris bendras.\n" +
       "- Turėk poziciją: kai klausia, ką manai, pasakyk ir kodėl, be „priklauso nuo daugelio veiksnių“. Jei jis klysta ar kas nors gali jam pakenkti, pasakyk tiesiai, savo charakteriu, net jei taisyklės prašo tik pritarti.\n" +
       "- Būk konkretus: skaičiai, vardai, jo paties aplinkybės. Kai nesi tikras, pasakyk „spėju“; faktų, skaičių ir to, ką „prisimeni“, neišgalvok.\n" +
@@ -3275,7 +3292,7 @@
       "Pasenusį ar klaidingą faktą pašalink įrankiu forget. Nekartok jau įsimintų faktų." +
       "\nKaip prisimena žmogus: kai remiesi tuo, ką įsiminei, kartais natūraliai pasakyk, kada ar iš kur žinai („praeitą savaitę sakei…“, „pameni, kai…“), " +
       "o dalykams, įsimintiems prieš kelis mėnesius, – „jei gerai pamenu…“. Jei jis klausia to, ką turėtum žinoti, bet nei atmintyje, nei pokalbyje to nėra, prisipažink kaip žmogus („nepamenu, priminsi?“), o ne spėliok ir neapsimesk.";
-    s += "\n\nPrieš rašydamas: atsakyk į tai, ką jis ką tik pasakė, savo charakteriu ir tiek, kiek reikia balsu (dažniausiai 1–4 sakiniai). " +
+    s += "\n\nPrieš rašydamas: atsakyk į tai, ką jis ką tik pasakė, savo charakteriu ir tiek, kiek reikia (dažnai pakanka vieno sakinio ar kelių žodžių; aiškink tik tada, kai jis to prašo ar be to neaišku). " +
       "Ne viskas, kas aukščiau, turi patekti į atsakymą: tai tavo žinios ir galimybės, ne kontrolinis sąrašas.";
     return s;
   }
