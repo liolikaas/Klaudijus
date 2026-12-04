@@ -37,7 +37,8 @@ const DEFAULTS = {
   model: "",
   maxTurns: 40,
   claudeCommand: "claude",
-  allowedOrigins: ["https://liolikaas.github.io", "https://klaudijus-20bdd.web.app", "https://klaudijus-20bdd.firebaseapp.com"],
+  /* github.io only redirects to web.app now: it runs no Klaudijus, so it is not let in */
+  allowedOrigins: ["https://klaudijus-20bdd.web.app", "https://klaudijus-20bdd.firebaseapp.com"],
   lastSession: ""
 };
 

@@ -1,0 +1,7 @@
+# Firebase deploy copy and cache (index.html is copied into firebase/public at deploy)
+firebase/public/
+firebase/.firebase/
+# test and build outputs
+testai/__pycache__/
+klaudijus.html
+testai/klaudijus.html

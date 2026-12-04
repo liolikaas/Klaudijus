@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Klaudijus belongs to one person: only the owner's Google account may read or write,
+    // and only these documents: settings, the memory (its core, talk, episodes, archive, associations and one document
+    // per pocket of notes), and a rolling week of daily memory backups.
+    function isOwner(uid) {
+      return request.auth != null
+          && request.auth.uid == uid
+          && uid == 'kMKapLCfmOXErFGR4tIkh15cB6y2';
+    }
+    match /data/users/{uid}/{doc} {
+      allow read, write: if isOwner(uid)
+                         && (doc in ['settings', 'memory', 'mem_talk', 'mem_epi', 'mem_arch', 'mem_links']
+                             || doc.matches('mem_p_[a-z]{2,12}') || doc.matches('backup_[0-6]'));
+    }
+    // everything else is closed
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}

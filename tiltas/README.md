@@ -25,5 +25,5 @@ Claude Code tavo projekto aplanke ir grąžina eigą bei rezultatą, kurį Klaud
 
 ## Saugumas
 - Klausosi tik `127.0.0.1`, todėl pasiekiamas tik iš šio kompiuterio.
-- Kiekvienai užklausai reikia rakto; priimamos užklausos tik iš `https://liolikaas.github.io` (ir Firebase adresų `klaudijus-20bdd.web.app`, `klaudijus-20bdd.firebaseapp.com`).
+- Kiekvienai užklausai reikia rakto; priimamos užklausos tik iš Klaudijaus adresų `https://klaudijus-20bdd.web.app` ir `https://klaudijus-20bdd.firebaseapp.com` (`liolikaas.github.io` dabar tik nukreipia ten, todėl neįleidžiamas).
 - Raktą laikyk paslaptyje. Jei reikia naujo, ištrink `token` reikšmę konfigūracijoje ir paleisk iš naujo.
