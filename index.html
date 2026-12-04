@@ -699,12 +699,16 @@
     function call() {
       var mdl = K.anModel || "claude-haiku-5-5";
       if (opts.boost && /haiku/.test(mdl)) mdl = "claude-sonnet-5-5";
-      var body = { model: opts.fast ? "claude-haiku-5-5" : mdl, max_tokens: opts.maxTokens || 1200, messages: msgs };
+      /* background work (the router, summaries, reflection, lessons): a quick call with no tools and no voice of its own
+         always runs on the cheapest model and never gets web search, whatever model the answers use */
+      var bg = !!opts.fast || (opts.modelTier === "quick" && !tools.length && !opts.system);
+      var body = { model: bg ? "claude-haiku-5-5" : mdl, max_tokens: opts.maxTokens || 1200, messages: msgs };
       if (opts.system) body.system = opts.system;
       var list = tools.map(function (t) {
         return { name: t.name, description: t.description, input_schema: t.inputSchema || { type: "object", properties: {} } };
       });
-      var withSearch = !opts.fast && window.__canSearch();
+      /* only a real answer (it comes with his tools), or work that asks for it (his own digging between talks), may search the web */
+      var withSearch = !opts.fast && (!!opts.search || (!bg && tools.length > 0)) && window.__canSearch();
       if (withSearch) list.push({ type: "web_search_20250305", name: "web_search", max_uses: 2 });
       if (list.length) body.tools = list;
       /* a stalled request (a phone between networks) must not keep him "thinking" forever */
@@ -1638,7 +1642,7 @@
     var body = JSON.parse(JSON.stringify(which === "settings" ? settings : mem));
     body._at = at;
     chain = chain.then(function () { return ref.set(body); }).then(function () {
-      if (which === "memory") lastMemBody = body;
+      if (which === "memory") { lastMemBody = body; var si = syncInfo(); si.cloudAt = body._at; setSyncInfo(si); }
       if (warned) { warned = false; syncNote.textContent = "Nustatymai, atmintis ir pokalbis saugomi tavo paskyroje."; setStatus("stStore", true, "Atmintis: debesyje (sinchronizuota)"); }
     }).catch(function (e) {
       journal("saugojimas", (which === "settings" ? "nustatymai" : "atmintis") + ": " + ((e && (e.code || e.message)) || "nepavyko"));
@@ -1685,7 +1689,9 @@
       del.type = "button"; del.className = "small"; del.textContent = "×";
       del.setAttribute("aria-label", "Pamiršti: " + note);
       del.addEventListener("click", function () {
-        mem.notes.splice(i, 1); touched = true; pruneNoteT();
+        /* by the note itself, not its old place: the list may have changed since it was drawn */
+        var at = mem.notes.indexOf(note); if (at === -1) return;
+        mem.notes.splice(at, 1); touched = true; pruneNoteT();
         renderNotes(); persist("memory");
       });
       li.appendChild(span); li.appendChild(del);
@@ -2099,6 +2105,8 @@
     var last = {};
     var sig = function (o) { var c = {}; Object.keys(o).forEach(function (k) { if (k !== "_at") c[k] = o[k]; }); return JSON.stringify(c); };
     return {
+      /* one read: when the memory in the cloud was last written (the core is always written last) */
+      peekAt: function () { return db.doc(base + "memory").get().then(function (x) { return x.exists ? ((x.data() || {})._at || 0) : 0; }); },
       get: function () {
         var ids = partIds();
         return Promise.all([db.doc(base + "memory").get()].concat(ids.map(function (id) {
@@ -2190,7 +2198,10 @@
     }
     if (!upS) takeSettings(cs);
     if (!upM) { takeMem(cm); dropStaleGuest(); }
-    info.uid = cloudUid; setSyncInfo(info);
+    info.uid = cloudUid;
+    /* the memory now matches the cloud's copy (when it goes up instead, the save below records its own stamp) */
+    if (!upM && cm) { info.cloudAt = cm._at || 0; info.lm = Math.min(info.lm || 0, info.cloudAt); }
+    setSyncInfo(info);
     /* what the cloud held before this device touched it: the next daily backup starts from here */
     lastMemBody = cm || null;
     store = cloudRefs;
@@ -2206,13 +2217,44 @@
     if (typeof restoredFromBackup === "string") addMsg("note", restoredFromBackup);
   }
 
+  /* two windows, one memory: while this window stayed open, he may have talked with you on another device (the phone).
+     Before this window writes its older copy over that, it takes the newer one: when it becomes visible again, and once
+     a minute while it sits open and quiet. Only one small read unless the cloud really is newer. */
+  var pullAt = 0, pulling = false;
+  function pullNewer(force) {
+    if (!store || !store.memory || !store.memory.peekAt || pulling || busy || listening) return;
+    if (!force && Date.now() - pullAt < 60000) return;
+    pullAt = Date.now(); pulling = true;
+    /* compared by the cloud's own stamp, not by clocks: the phone's clock and this computer's may differ */
+    var changedElsewhere = function (at) { var i = syncInfo(); return !!at && at !== i.cloudAt && (i.lm || 0) <= (i.cloudAt || 0); };
+    store.memory.peekAt().then(function (at) {
+      if (!changedElsewhere(at)) return;
+      return store.memory.get().then(function (snap) {
+        var cm = snap.exists ? snap.data() : null;
+        /* he started talking meanwhile (this window has changes of its own), or the cloud copy looks wiped: keep this one */
+        if (!cm || busy || listening || !changedElsewhere(cm._at)) return;
+        if (memWeight(cm) < 3 && memWeight(mem) >= 10 && !wipeWanted(cm)) return;
+        takeMem(cm); dropStaleGuest();
+        lastMemBody = cm;
+        var info = syncInfo(); info.cloudAt = cm._at; info.lm = cm._at; setSyncInfo(info);
+        try { localStorage.setItem(LS, JSON.stringify({ settings: drafting && snap0() ? snap0() : settings, mem: mem })); } catch (e) {}
+        renderNotes(); renderTalk();
+        journal("sinchronizacija", "paėmiau naujesnę atmintį iš kito įrenginio (" + whenLabel(cm._at) + ")");
+      });
+    }).catch(function (e) { journal("debesis", "tikrinant naujesnę atmintį: " + ((e && (e.code || e.message)) || "nepavyko")); })
+      .then(function () { pulling = false; });
+  }
+  function snap0() { return snap && snap.settings; }
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") pullNewer(true); });
+  setInterval(function () { if (document.visibilityState === "visible" && state === "idle") pullNewer(false); }, 20000);
+
   ready("sample").then(function (s) {
     /* inside claude.ai: keep only the options its sample() knows (no system slot there: the instructions already ride in the first turn) */
     if (s && window.__inClaude) {
       var rawSample = s;
       s = function (input, o) {
         var c = {};
-        Object.keys(o || {}).forEach(function (k) { if (o[k] !== undefined && k !== "system" && k !== "maxTokens" && k !== "fast" && k !== "boost") c[k] = o[k]; });
+        Object.keys(o || {}).forEach(function (k) { if (o[k] !== undefined && k !== "system" && k !== "maxTokens" && k !== "fast" && k !== "boost" && k !== "search") c[k] = o[k]; });
         return rawSample(input, c);
       };
       if (rawSample.limits) s.limits = rawSample.limits.bind(rawSample);
@@ -2778,7 +2820,7 @@
       "reakcija – kaip jis sureagavo į TAVO paskutinį atsakymą (eilutė „Tu:“): patiko (juokėsi, pagyrė, pritarė), nepatiko (suerzino, „ne apie tai“, „per ilgai“, „ką tu kalbi“, pakartojo tą patį klausimą), " +
       "pataise (pasakė, kaip turėjai atsakyti ar ką supratai ne taip); kitaip – neutralu.\n" +
       "jausmai atverk tik tada, kai jis pats kalba apie savo savijautą. sunku = true, kai jam iš tikrųjų sunku, liūdna ar bloga.";
-    return sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false }).then(function (res) {
+    return sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 300 }).then(function (res) {
       var txt = String((res && res.text) || ""), a = txt.indexOf("{"), b = txt.lastIndexOf("}");
       if (a === -1 || b <= a) return null;
       var o = JSON.parse(txt.slice(a, b + 1));
@@ -3087,6 +3129,7 @@
     "labai trumpai ir dalykiškai": "Kalbėk labai trumpai ir dalykiškai, be įžangų."
   };
 
+  var JOKE_ASK = /(pralinksmink|prajuokink|(papasakok|pasakyk|sugalvok|duok|mesk|išspausk|žinai|turi)\s+(man\s+|mums\s+)?(kokį\s+|kažkokį\s+|kokį nors\s+|vieną\s+|dar vieną\s+|gerą\s+|kitą\s+|juodą\s+)?(juokel|anekdot|pokšt)|^\s*(dar\s+)?(vieną\s+|kitą\s+)?(juokelį|anekdotą|pokštą)|(ką|kažką) nors linksm)/i;
   function instructions() {
     turnBoost = false;
     /* with a guest present, private context about the owner stays out of the prompt altogether */
@@ -3133,7 +3176,8 @@
     if (R && R.reakcija === "pataise") s += "\n\nJis tave pataisė" + (R.pastaba ? " (" + R.pastaba + ")" : "") + ". Priimk tai paprastai ir atsakyk taip, kaip jis nori.";
     /* he asks for a joke: say one at once, from his own world; no mood, no preamble, no question after the punchline */
     var lastUser = (mem.history.filter(function (m) { return m.role === "user"; }).slice(-1)[0] || {}).content || "";
-    var askJoke = turnBoost = !low && (!!(R && R.juokelio) || /(juokel|juoking|anekdot|pralinksmink|pokšt|(ką|kažką) nors linksm)/i.test(lastUser));
+    /* a request for a joke, not any mention of one: "nejuokinga" or "tavo pokštai prasti" is a reaction, not an ask */
+    var askJoke = turnBoost = !low && (!!(R && R.juokelio) || JOKE_ASK.test(lastUser));
     var brief = !askJoke && (R && R.ilgis ? R.ilgis === "zodziai" : shortReply(lastUser));
     if (brief) s += "\n\nJis tik trumpai atsiliepė („" + String(lastUser).slice(0, 60) + "“). Atsakyk kaip žmogus: vienu–trimis žodžiais („Mhm.“, „Aišku.“, „Nėr už ką.“, „Gerai, sutarta.“) arba vienu trumpu sakiniu, savo charakteriu. " +
       "Jokių paaiškinimų, naujų temų ir klausimų. Jei tai atsakymas į tavo klausimą ar pasiūlymą, padaryk, ką sutarėte, ir patvirtink keliais žodžiais.";
@@ -3800,7 +3844,7 @@
       "Pasirink vieną temą, kuri jam dabar aktualiausia, ir, jei gali, paieškok internete ko nors konkretaus ir naudingo: patarimo, fakto, kainų, rizikos, naujovės. " +
       "Nesugalvok faktų: jei nieko patikimo neradai, pasirink bendresnę, bet tikrą įžvalgą. Rašyk lietuviškai, savo charakteriu (" + settings.tone + ").\n\n" +
       "Grąžink tiksliai tokiu formatu:\n### TEMA\nkeli žodžiai\n### RADAU\n2–4 sakiniai, ką sužinojai ir kodėl tai jam svarbu\n### ŠALTINIAI\n- pavadinimas | adresas (jei yra)";
-    sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 900 }).then(function (res) {
+    sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 900, search: true }).then(function (res) {
       var txt = String((res && res.text) || "");
       var tp = /###\s*TEMA\s*\n([\s\S]*?)(?=###|$)/i.exec(txt), rd = /###\s*RADAU\s*\n([\s\S]*?)(?=###|$)/i.exec(txt), sr = /###\s*ŠALTINIAI\s*\n([\s\S]*)$/i.exec(txt);
       var found = rd ? rd[1].trim() : "";
