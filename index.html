@@ -2166,8 +2166,21 @@
      - first time on this device: an existing cloud copy wins (the local one is kept aside as a backup); an empty cloud gets the local copy
      Until the decision, store stays null, so nothing half-loaded can overwrite the cloud. */
   var cloudUid = null, cloudRefs = null, lastMemBody = null, restoredFromBackup = false;
+  /* what a cloud hands back may be frozen (inside claude.ai it is): every snapshot is read as a fresh, writable copy, so the
+     memory taken from it can be changed like any other ("Cannot assign to read only property 'told'" broke every answer) */
+  function thaw(db) {
+    return db && { doc: function (p) {
+      var d = db.doc(p);
+      return {
+        get: function () { return d.get().then(function (s) {
+          return { exists: !!(s && s.exists), data: function () { var v = s.data(); return v == null ? v : JSON.parse(JSON.stringify(v)); } };
+        }); },
+        set: function (b) { return d.set(b); }
+      };
+    } };
+  }
   Promise.all([ready("db"), ready("user")]).then(function (r) {
-    var db = r[0], user = r[1];
+    var db = thaw(r[0]), user = r[1];
     if (!db || !user) return null;
     return Promise.resolve(user.id()).then(function (uid) {
       if (!uid) return null;
