@@ -96,11 +96,13 @@ def run(pw):
         mains = page.evaluate("() => window.__calls.filter(c => Array.isArray(c.input))")
         return mains[-1]
 
-    # K1 a small memory: everything is shown, no index
+    # K1 a small memory: everything is shown, no index; only an open matter the talk does not touch stays out
+    # (listed in every prompt, it was what he reached for whenever he had nothing to say)
     ctx, page = open_page(mem_with(KEY_NOTES))
     c = ask(page, "kaip sekasi?")
     lead = c["input"][0]["content"]
-    check("K1 small memory: all notes shown", all(n in lead for n in KEY_NOTES if not n.startswith("[pamoka]")))
+    check("K1 small memory: all notes shown", all(n in lead for n in KEY_NOTES if not n.startswith("[pamoka]") and not n.startswith("[neužbaigta]")))
+    check("K1 small memory: an open matter the talk does not touch is not shown", not any(n in lead for n in KEY_NOTES if n.startswith("[neužbaigta]")))
     check("K1 small memory: no pocket index", "atminties kišenės" not in lead)
     check("K1 kisene tool offered", "kisene" in c["tools"], c["tools"])
     ctx.close()

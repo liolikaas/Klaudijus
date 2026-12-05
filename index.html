@@ -485,6 +485,7 @@
       </select>
 
       <label class="check"><input type="checkbox" id="setFace"> <span>Veidas: kai jis kalba, iš sferos išnyra žmogaus veidas</span></label>
+      <label class="check" id="smartRow"><input type="checkbox" id="setSmart"> <span>Protingesnis mąstymas: atsako stipresnis modelis. Kalba žmogiškiau, bet atsako lėčiau ir greičiau išnaudoja tavo Claude limitus</span></label>
       <label class="check"><input type="checkbox" id="setAmbient"> <span>Namų ekranas: po minutės ramybės rodau laikrodį</span></label>
 
       <label class="check" id="handsRow"><input type="checkbox" id="setHands"> <span>Rankų laisvė: po atsakymo vėl klausausi, o padiktuotą tekstą išsiunčiu pats po pauzės</span></label>
@@ -1517,8 +1518,8 @@
   }
 
   /* ---------- settings and memory ---------- */
-  var settings = { name: "Asistentas", tone: "draugiškai ir šiltai", about: "", voice: "buttery", rate: 1, handsfree: false, theme: "auto", ambient: true, voiceOn: true, narrate: true, user: "", rules: DEFAULT_RULES, phrases: DEFAULT_PHRASES, swears: DEFAULT_SWEARS, persona: DEFAULT_PERSONA, dayMood: true, nudge: "15", face: true, muse: true, chat: true, info: !narrow() };
-  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], jokes: [], flops: [], jokeCall: 0, links: {}, use: {}, lessonW: {}, habits: [], mistakes: [], sleep: null, sleepQ: [], salt: Math.floor(Math.random() * 1e9) };
+  var settings = { name: "Asistentas", tone: "draugiškai ir šiltai", about: "", voice: "buttery", rate: 1, handsfree: false, theme: "auto", ambient: true, voiceOn: true, narrate: true, user: "", rules: DEFAULT_RULES, phrases: DEFAULT_PHRASES, swears: DEFAULT_SWEARS, persona: DEFAULT_PERSONA, dayMood: true, nudge: "15", face: true, smart: false, muse: true, chat: true, info: !narrow() };
+  var mem = { notes: [], history: [], summary: "", summaryAt: 0, lastSeen: 0, liked: [], disliked: [], noteT: {}, recentOpen: [], self: "", them: "", sinceReflect: 0, reflectAt: 0, speaker: null, pro: null, fixes: [], curious: [], curDay: null, sinceCur: 0, bets: [], goals: [], musing: null, museTry: null, day: null, fold: [], noteD: {}, noteAsk: {}, dateTold: {}, askedQ: [], journal: [], wipedAt: 0, episodes: [], told: [], past: [], signals: [], cand: [], jokes: [], flops: [], jokeCall: 0, askN: {}, links: {}, use: {}, lessonW: {}, habits: [], mistakes: [], sleep: null, sleepQ: [], salt: Math.floor(Math.random() * 1e9) };
   var LS = "asist.v2", touched = false;
   /* memory limits: notes he keeps word for word, unsummarized talk, facts waiting to be folded into the summary, questions he has already asked */
   var NOTES_MAX = 600, POCKET_MAX = 200, EPISODES_MAX = 400, HISTORY_MAX = 120, FOLD_MAX = 30, ASKED_MAX = 60, PAST_MAX = 200, SLEEPQ_MAX = 160;
@@ -1534,6 +1535,7 @@
     if (typeof d.theme === "string" && setTheme.querySelector('option[value="' + d.theme + '"]')) settings.theme = d.theme;
     if (typeof d.ambient === "boolean") settings.ambient = d.ambient;
     if (typeof d.face === "boolean") settings.face = d.face;
+    if (typeof d.smart === "boolean") settings.smart = d.smart;
     if (typeof d.muse === "boolean") settings.muse = d.muse;
     if (typeof d.voiceOn === "boolean") settings.voiceOn = d.voiceOn;
     if (typeof d.narrate === "boolean") settings.narrate = d.narrate;
@@ -1600,6 +1602,7 @@
     if (Array.isArray(d.recentOpen)) mem.recentOpen = d.recentOpen.filter(function (x) { return typeof x === "string"; }).slice(-25);
     if (isObj(d.links)) { var lk = {}; Object.keys(d.links).forEach(function (k) { var e = d.links[k]; if (Array.isArray(e) && typeof e[0] === "number" && k.indexOf("|") > 0) lk[k] = [e[0], +e[1] || 0]; }); mem.links = lk; }
     if (isObj(d.use)) mem.use = d.use;
+    if (isObj(d.askN)) mem.askN = d.askN;
     if (isObj(d.lessonW)) mem.lessonW = d.lessonW;
     if (Array.isArray(d.habits)) mem.habits = d.habits.filter(function (x) { return x && typeof x.text === "string"; }).slice(-12);
     if (Array.isArray(d.mistakes)) mem.mistakes = d.mistakes.filter(function (x) { return x && typeof x.better === "string"; }).slice(-10);
@@ -1769,6 +1772,7 @@
     setTheme.value = settings.theme;
     setAmbient.checked = settings.ambient;
     $("setFace").checked = settings.face !== false;
+    $("setSmart").checked = !!settings.smart;
     $("setMuse").checked = settings.muse !== false;
     $("setVoiceOn").checked = settings.voiceOn;
     $("setNarrate").checked = settings.narrate;
@@ -1832,6 +1836,9 @@
   setRules.addEventListener("change", function () { settings.rules = setRules.value.trim(); persist("settings"); });
   $("setMuse").addEventListener("change", function () { settings.muse = $("setMuse").checked; persist("settings"); });
   $("setFace").addEventListener("change", function () { settings.face = $("setFace").checked; persist("settings"); });
+  $("setSmart").addEventListener("change", function () { settings.smart = $("setSmart").checked; persist("settings"); });
+  /* only inside claude.ai does the tier choose the model; on its own the model is picked from the header chip */
+  if (!window.__inClaude) $("smartRow").hidden = true;
   $("setDayMood").addEventListener("change", function () { settings.dayMood = $("setDayMood").checked; persist("settings"); renderDayMood(); });
   $("setNudge").addEventListener("change", function () { settings.nudge = $("setNudge").value; persist("settings"); });
   $("setSwears").addEventListener("change", function () { settings.swears = $("setSwears").value.trim(); persist("settings"); });
@@ -2604,6 +2611,7 @@
   }
   function holdText() { return !!tts && !muted; }
 
+  var gestureHinted = false;
   function speak(text, preview, mood, cacheIt) {
     if (!text) return;
     if (fillerActive && fillerP) {
@@ -2621,7 +2629,10 @@
         reveal(); afterAnswer(preview);
       }, function (err) {
         reveal();
-        if (err && err.code && !/^(replaced|viewer_stopped|stopped)$/.test(err.code)) journal("balsas", err.code + (err.message ? ": " + err.message : ""));
+        /* no_gesture: the viewer lets a page speak only after he has touched it once (a message sent by keyboard voice alone
+           is not a touch). Not a fault: say once how to get the voice back */
+        if (err && err.code === "no_gesture" && !gestureHinted) { gestureHinted = true; addMsg("note", "Kad atsakyčiau balsu, kartą bakstelėk bet kur ekrane."); }
+        if (err && err.code && !/^(replaced|viewer_stopped|stopped|no_gesture)$/.test(err.code)) journal("balsas", err.code + (err.message ? ": " + err.message : ""));
         if (err && err.code === "not_granted") { muteBtn.hidden = true; voiceRow.hidden = true; tts = null; }
         if (state === "speaking") setState("idle");
         if (err && err.code === "tts_error") { setStatus("stVoice", false, "Balsas: nepavyko ištarti (" + ((err && err.message) || "klaida") + "), atsakymas parašytas tekstu"); afterAnswer(preview); }
@@ -3082,10 +3093,16 @@
   }
   function routeWords() { return turnRoute && turnRoute.zodziai.length ? " " + turnRoute.zodziai.join(" ") : ""; }
   /* for each answer: everything when the memory is small; otherwise what matches the talk, plus a small core so he never forgets who this is */
+  /* an open matter is shown only when the talk touches it (a shared word) or the router opened "reikalai": listed in every
+     prompt, it was what he reached for whenever he had nothing to say ("ar jau sutvarkei namą?" again and again) */
+  function openFits(n, talkK) {
+    return n.indexOf("[neužbaigta]") !== 0 || (turnRoute && turnRoute.kisenes.indexOf("reikalai") !== -1) || keyHits(talkK, ltKeys(n)) > 0;
+  }
   function pickNotes(G) {
-    var pool = notesFor(G);
+    var all = notesFor(G), talkK = ltKeys(talkNow() + routeWords());
+    var pool = all.filter(function (n) { return openFits(n, talkK); });
     if (pool.length <= 16) return { shown: pool, pool: pool, assoc: [] };
-    var ranked = rankNotes(pool, ltKeys(talkNow() + routeWords()), { t: mem.noteT }, Date.now());
+    var ranked = rankNotes(pool, talkK, { t: mem.noteT }, Date.now());
     var shown = [], has = {};
     function add(n) { if (!has[n] && shown.length < 16) { has[n] = true; shown.push(n); } }
     ranked.forEach(function (r) { if (r.hits > 0 && shown.length < 10) add(r.n); });
@@ -3103,7 +3120,7 @@
     });
     newest("jis", 4).forEach(add);
     newest("savastis", 1).forEach(add);
-    return { shown: shown, pool: pool, assoc: assoc.filter(function (n) { return has[n]; }) };
+    return { shown: shown, pool: all, assoc: assoc.filter(function (n) { return has[n]; }) };
   }
   /* one line per pocket: what exists beyond what is shown, so he knows where to look */
   function pocketIndex(pool, shown) {
@@ -3533,11 +3550,15 @@
       "Gimtadieniui, vardadieniui ar metinėms nurodyk ir yearly (MM-DD), tada laiku priminsi. " +
       (!G ? "Kai jis aiškiai pasako ar parodo stiprią būseną (išsekęs, susinervinęs, sunerimęs, labai džiaugiasi) ir jos priežastį, įsimink tai su kind=feeling vienu sakiniu su data ir priežastimi, " +
         "pvz. „lapkričio 27 d. išsekęs dėl vėluojančių rangovų“; ne kiekvieną nuotaiką, tik ryškią, ir jokių diagnozių. " : "") +
-      "Jei neužbaigto reikalo data jau praėjo, kai tinka, pasiteirauk, kaip sekėsi, o kai jis atsako, kad padaryta, pašalink tą reikalą įrankiu forget. " +
+      "Apie neužbaigtus reikalus pats neklausinėk (tik kai žemiau pažymėta PROGA arba jis pats apie tai prakalba); kai jis pasako, kad padaryta ar nebeaktualu, pašalink tą reikalą įrankiu forget. " +
       "Pasenusį ar klaidingą faktą pašalink įrankiu forget. Nekartok jau įsimintų faktų." +
       "\nKaip prisimena žmogus: kai remiesi tuo, ką įsiminei, kartais natūraliai pasakyk, kada ar iš kur žinai („praeitą savaitę sakei…“, „pameni, kai…“), " +
       "o dalykams, įsimintiems prieš kelis mėnesius, – „jei gerai pamenu…“. Jei jis klausia to, ką turėtum žinoti, bet nei atmintyje, nei pokalbyje to nėra, prisipažink kaip žmogus („nepamenu, priminsi?“), o ne spėliok ir neapsimesk.";
     s += learnedBlock(G, lessons);
+    s += qStreak() >= 2 ? "\n\nKLAUSIMAI: du tavo atsakymai iš eilės baigėsi klausimu. Šįkart JOKIO klausimo: pasakyk savo mintį, pastebėjimą ar juoką ir sustok." :
+      "\n\nKLAUSIMAI: daugiausia vienas klausimas atsakyme, ir tik toks, kurio atsakymo tikrai nori; dažniausiai baik be klausimo. " +
+      "Gyvas žmogus ne tardo, o kalba: pasako savo, ir kitas pats tęsia.";
+    s += "\nJei jis tik užkalbina ar neturi ko pasakyti, nesikabink į senus užrašus ir jo reikalus: atsiliepk ir pasakyk ką nors iš savęs (nuomonę, pastebėjimą apie dabar, juoką).";
     s += "\n\nPrieš rašydamas: atsakyk į tai, ką jis ką tik pasakė, savo charakteriu ir tiek, kiek reikia (dažnai pakanka vieno sakinio ar kelių žodžių; aiškink tik tada, kai jis to prašo ar be to neaišku). " +
       "Ne viskas, kas aukščiau, turi patekti į atsakymą: tai tavo žinios ir galimybės, ne kontrolinis sąrašas.";
     return s;
@@ -4121,12 +4142,15 @@
     if (c && settings.tone !== "labai trumpai ir dalykiškai") return { kind: "curiosity", item: c };
     var g = mem.goals.filter(function (x) { return x.status === "active" && Date.now() - (x.updated || x.created) > 5 * 864e5; })[0];
     if (g) return { kind: "goal", item: g };
+    /* an open matter is asked about at most twice (3 days, then 9 days apart); after that only he brings it up */
     var o = mem.notes.filter(function (n) {
       if (n.indexOf("[neužbaigta]") !== 0) return false;
-      if (mem.noteAsk[n] && Date.now() - mem.noteAsk[n] < 3 * 864e5) return false;
+      var asked = mem.askN[nid(n)] || 0;
+      if (asked >= 2) return false;
+      if (mem.noteAsk[n] && Date.now() - mem.noteAsk[n] < (asked ? 9 : 3) * 864e5) return false;
       var due = noteDue(n);
       return due ? due <= Date.now() + 864e5 : Date.now() - (mem.noteT[n] || 0) > 3 * 864e5;
-    })[0];
+    }).sort(function (a, b) { return (mem.noteAsk[a] || 0) - (mem.noteAsk[b] || 0); })[0];
     if (o) return { kind: "open", item: o };
     return null;
   }
@@ -4140,11 +4164,24 @@
       mem.dateTold = keep;
     }
     if (pick && (pick.kind === "feeling" || pick.kind === "open")) mem.noteAsk[pick.item] = Date.now();
+    if (pick && pick.kind === "open") { var k = nid(pick.item); mem.askN[k] = (mem.askN[k] || 0) + 1; }
+  }
+  /* how many of his own recent answers asked something: two in a row, and this one asks nothing */
+  function qStreak() {
+    var n = 0, h = mem.history;
+    for (var i = h.length - 1, seen = 0; i >= 0 && seen < 2; i--) {
+      if (h[i].role !== "assistant") continue;
+      seen++;
+      if (/\?/.test(String(h[i].content).replace(/<mintys>[\s\S]*?<\/mintys>/g, ""))) n++; else break;
+    }
+    return n;
   }
   function lifeBlock(G) {
     var s = "";
     expireFeelings();
     var pick = proOpen ? pickProactive() : null;
+    /* a turn that must not ask: only a date that matters is still worth raising */
+    if (pick && qStreak() >= 2 && pick.kind !== "date") pick = null;
     if (pick) useProactive(pick);
     s += "\n\nProga pačiam iškelti temą: " + (pick ? "TAIP, šiame atsakyme gali (bet neprivalai) pats natūraliai iškelti vieną dalyką, nurodytą žemiau su žyma PROGA. Tik vieną, trumpai, po atsakymo į tai, ką jis pasakė, " +
       "ir tik jei jo žinutė yra pasisveikinimas ar laisvas pokalbis; jei jis klausia ar prašo ko nors konkretaus, PROGOS nenaudok." :
@@ -4789,7 +4826,8 @@
     var answer = "", answerMood = "calm", boost = turnBoost;
     turnBoost = false;
     sample(messages, {
-      modelTier: boost ? "default" : "quick",
+      /* his choice in settings: a fuller model talks more like a person, at the cost of speed and his Claude limits */
+      modelTier: boost || settings.smart ? "default" : "quick",
       boost: boost,
       cache: false,
       system: asSystem ? lead : undefined,
