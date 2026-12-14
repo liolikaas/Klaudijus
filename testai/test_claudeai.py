@@ -91,16 +91,17 @@ with sync_playwright() as pw:
     page.wait_for_timeout(300)
     note = page.evaluate("() => Array.from(document.querySelectorAll('.msg.note')).map(n => n.textContent).join(' | ')")
     check("tap explains and gives the keyboard tip", "klaviatūr" in note and "neveikia" in note, note[-300:])
-    # keyboard voice: text arriving in the field is sent by itself after a pause, without pressing send
+    # keyboard voice: what the keyboard's mic writes waits for the arrow; a pause to think must not send half of it
     n0 = page.evaluate("() => window.__calls.filter(c => Array.isArray(c.input)).length")
     check("placeholder tells to use the keyboard mic", "klaviatūroje" in page.get_attribute("#text", "placeholder"))
     page.locator("#text").press_sequentially("labas kaip sekasi", delay=40)
+    page.wait_for_timeout(4000)
+    sent_alone = page.evaluate("() => window.__calls.filter(c => Array.isArray(c.input)).length") > n0
+    check("not sent by a pause", not sent_alone)
+    page.evaluate("() => document.getElementById('form').requestSubmit()")
     page.wait_for_timeout(1500)
-    sent_early = page.evaluate("() => window.__calls.filter(c => Array.isArray(c.input)).length") > n0
-    page.wait_for_timeout(2500)
     calls = page.evaluate("() => window.__calls.filter(c => Array.isArray(c.input))")
-    check("not sent mid-speech", not sent_early)
-    check("sent by itself after the pause", len(calls) > n0 and "labas kaip sekasi" in calls[-1]["input"][-1]["content"], len(calls))
+    check("sent with the arrow", len(calls) > n0 and "labas kaip sekasi" in calls[-1]["input"][-1]["content"], len(calls))
     page.wait_for_timeout(800)
     # dictation exists but the language is not served -> start() rejects unavailable
     ctx2 = b.new_context()

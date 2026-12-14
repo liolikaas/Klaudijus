@@ -429,6 +429,9 @@
         <p class="hint">Išjunk, kai negali klausytis garsiai, pavyzdžiui, kai kiti miega ar esi susirinkime. Tada Klaudijus atsako tik tekstu, o balso kreditai nenaudojami. Mikrofonas veikia toliau.</p>
       </section>
 
+      <button type="button" id="guestsNow" class="wide">Duodu pakalbėti kitiems</button>
+      <p class="hint">Šventei ar svečiams: jis su visais kalbasi kaip su svečiais, paklausia vardo ir neatskleidžia tavo asmeninių dalykų. Kai vėl kalbėsi pats, paspausk ženkliuką „grįžtu aš“ viršuje.</p>
+
       <label for="setName">Asistento vardas</label>
       <input type="text" id="setName" maxlength="30">
 
@@ -1903,6 +1906,11 @@
   tick();
 
   $("reflectNow").addEventListener("click", function () { maybeReflect(true); });
+  $("guestsNow").addEventListener("click", function () {
+    setGuest({ name: "svečias", rel: "", since: Date.now(), lastAt: Date.now(), start: mem.history.length, party: true });
+    tryClose();
+    addMsg("note", "Gerai: dabar kalbuosi su tavo svečiais. Paklausiu, kas kalba, o tavo asmeninių dalykų neišduosiu. Kai vėl kalbėsi pats, paspausk „grįžtu aš“ viršuje.");
+  });
   $("sleepNow").addEventListener("click", function () { maybeSleep(true); });
   $("clearSelf").addEventListener("click", function () {
     mem.self = ""; mem.them = ""; mem.sinceReflect = 0; mem.reflectAt = 0; mem.wipedAt = Date.now(); touched = true; renderSelf(); persist("memory");
@@ -2333,11 +2341,15 @@
     }
   });
 
-  /* dictation: a pause in speech sends the question */
+  /* dictation: tap the mic, speak as long as needed (pauses included), tap it again to send.
+     The phone ends its recognizer at every pause; while he holds the mic open it is quietly started again and what
+     was heard is kept. Only a long silence (MIC_SAFETY) ends it by itself, in case he forgot to tap.
+     Hands-free listening that opens by itself after an answer keeps sending at a pause: nobody taps there. */
   var silenceT = null, autoBlocked = false, heardAlts = [];
+  var MIC_SAFETY = window.__micSafety || 15000, micHold = false, holdEnds = [], micTipShown = false;
   function armSilence(ms) {
     clearTimeout(silenceT);
-    silenceT = setTimeout(function () { if (listening && dict) dict.stop().catch(noop); }, ms);
+    silenceT = setTimeout(function () { micHold = false; if (listening && dict) dict.stop().catch(noop); }, ms);
   }
 
   /* fallback: the browser's own speech recognition, where the frame lets it run */
@@ -2392,31 +2404,53 @@
     dict = d;
     setStatus("stMic", !!d, d ? "Mikrofonas: paruoštas, spausk raudoną mygtuką" : "Mikrofonas: šiame lange neveikia, rašyk tekstu");
     if (!d) {
-      if (window.__inClaude) { micBtn.hidden = false; input.placeholder = "Spausk 🎤 klaviatūroje ir kalbėk, išsiųsiu pats"; }
+      if (window.__inClaude) { micBtn.hidden = false; input.placeholder = "Spausk 🎤 klaviatūroje, kalbėk, tada ➤"; }
       return;
     }
     micBtn.hidden = false;
     var settled = "";
+    var resuming = false;
     d.onPartial(function (e) {
       if (dropDictation) return;
       input.value = (settled + " " + e.text).trim();
       heardAlts = e.alts || [];
-      if (input.value) armSilence(2400);
+      if (input.value) armSilence(micHold ? MIC_SAFETY : 2400);
     });
     d.onFinal(function (e) {
       if (dropDictation) return;
       settled = (settled + " " + e.text).trim();
       input.value = settled;
-      armSilence(1500);
+      armSilence(micHold ? MIC_SAFETY : 1500);
     });
     d.onState(function (e) {
       if (e.state === "listening") {
+        if (resuming) { resuming = false; return; }
         listening = true; settled = ""; heardAlts = []; dropDictation = false;
         micBtn.setAttribute("aria-pressed", "true");
-        setStatus("stMic", true, "Mikrofonas: klausau");
+        setStatus("stMic", true, micHold ? "Mikrofonas: klausau, baigęs spausk dar kartą" : "Mikrofonas: klausau");
         setState("listening");
-        armSilence(12000);
-      } else if (e.state === "idle") {
+        armSilence(micHold ? MIC_SAFETY : 12000);
+        if (micHold && !micTipShown) { micTipShown = true; addMsg("note", "Kalbėk kiek reikia, pauzės netrukdo. Kai baigsi, spausk mikrofoną dar kartą."); }
+      } else if (e.state === "idle" && micHold && !dropDictation && !(e.reason && /^(unavailable|not_granted|upstream_error|rate_limited)$/.test(e.reason))) {
+        /* the phone stopped at a pause, but he has not tapped yet: keep what was heard and listen on.
+           Four stops within 4 seconds means the recognizer cannot go on: then it ends like a tap. */
+        var now = Date.now();
+        holdEnds = holdEnds.filter(function (t) { return now - t < 4000; }).concat([now]);
+        settled = input.value.trim();
+        if (holdEnds.length < 4) {
+          resuming = true;
+          d.start().catch(function () { resuming = false; micHold = false; d.stop().catch(noop); finishIdle(e); });
+          return;
+        }
+        micHold = false;
+        finishIdle(e);
+      } else if (e.state === "idle") finishIdle(e);
+      else {
+        setStatus("stMic", true, "Mikrofonas: " + e.state + (e.reason ? " (" + e.reason + ")" : ""));
+      }
+    });
+    function finishIdle(e) {
+      {
         listening = false;
         clearTimeout(silenceT);
         micBtn.setAttribute("aria-pressed", "false");
@@ -2427,10 +2461,8 @@
         else if (e.reason && /^(unavailable|not_granted|upstream_error|rate_limited)$/.test(e.reason)) { setStatus("stMic", false, "Mikrofonas: " + e.reason); micTrouble(e.reason); }
         else setStatus("stMic", false, "Mikrofonas: nieko neišgirdau" + (e.reason ? " (" + e.reason + ")" : "") +
           ". Patikrink, ar naršyklėje pasirinktas tinkamas mikrofonas ir ar jis neužtildytas");
-      } else {
-        setStatus("stMic", true, "Mikrofonas: " + e.state + (e.reason ? " (" + e.reason + ")" : ""));
       }
-    });
+    }
   });
 
   /* every stop bumps this, so an answer that was waiting for a filler to finish knows it was cancelled */
@@ -2442,7 +2474,7 @@
   }
 
   /* on a phone the status list is hidden, so a mic failure is said in the conversation, with what to do instead */
-  var KEYBOARD_TIP = " Kalbėk per telefono klaviatūrą: paspausk teksto laukelį, klaviatūroje spausk mikrofoną 🎤 (jis supranta lietuviškai) ir kalbėk. Kai nutilsi, išsiųsiu pats.";
+  var KEYBOARD_TIP = " Kalbėk per telefono klaviatūrą: paspausk teksto laukelį, klaviatūroje spausk mikrofoną 🎤 (jis supranta lietuviškai) ir kalbėk. Kai baigsi, spausk rodyklę ➤.";
   var micToldOnce = {};
   function micTrouble(code) {
     if (micToldOnce[code]) return;
@@ -2460,8 +2492,11 @@
     if (!auto) stopSpeaking();
     lastActivity = Date.now();
     input.value = "";
+    /* a tap holds the mic open until the next tap; "hands-free" listening (auto) still ends at a pause, as before */
+    micHold = !auto; holdEnds = [];
     setStatus("stMic", true, "Mikrofonas: jungiu… jei naršyklė klausia leidimo, patvirtink");
     dict.start().catch(function (err) {
+      micHold = false;
       if (err && err.code === "not_granted") {
         micBtn.hidden = true; dict = null;
         setStatus("stMic", false, "Mikrofonas: šiame lange neveikia, rašyk tekstu");
@@ -2478,7 +2513,8 @@
 
   micBtn.addEventListener("click", function () {
     if (!dict) { micToldOnce = {}; micTrouble(window.__inClaude ? "unavailable" : "not_granted"); return; }
-    if (listening) { dict.stop().catch(noop); return; }
+    /* the second tap: done speaking, send it */
+    if (listening) { micHold = false; dict.stop().catch(noop); return; }
     startListening(false);
   });
 
@@ -3499,6 +3535,9 @@
         "Ką svečias pasako apie save, įsimink įrankiu remember su kind=person, pradėdamas jo vardu, niekada ne kaip faktą apie " + ownerName() + ". " +
         "Jei svečio vardo dar nežinai, pirmiausia paklausk. Jei prisistato dar kitas svečias, iškviesk set_speaker su jo vardu. " +
         "Jei kas nors sako, kad dabar vėl kalba " + ownerName() + ", balsu to perjungti negali: draugiškai pasakyk, kad " + ownerName() + " turi paspausti ženkliuką „grįžtu aš“ ekrane.";
+      if (G.party) s += "\n\nDabar " + ownerName() + " davė tave pakalbinti kitiems (šventė, svečiai): telefonas keliauja iš rankų į rankas. " +
+        "Jei nežinai, kas dabar kalba, ar atrodo, kad kalba jau kitas žmogus, paklausk vardo; kai prisistato, iškviesk set_speaker (guest, su vardu). " +
+        "Būk savimi, su savo charakteriu ir humoru: jie nori pamatyti, koks tu.";
     } else {
       s += "\n\nKas kalba: dabar kalba " + ownerName() + ", tavo šeimininkas. Jei jis sako, kad šalia yra kitas žmogus, ir prašo su juo pasikalbėti, " +
         "iškviesk set_speaker (who=guest, relation, vardas jei žinomas), o jei vardo nežinai, paklausk svečio vardo. Tavo balso atpažinimas negirdi, kas kalba, todėl remkis tuo, ką žmonės sako.";
@@ -3849,6 +3888,8 @@
   /* a guest who has said nothing for 10 minutes is gone: lastAt is the guest's own last word, not any tap on the screen */
   function guestStale(g) {
     g = g || guest();
+    /* handed over to others (a party): it stays theirs however long the pauses, until he taps "grįžtu aš" */
+    if (g && g.party) return false;
     return !!g && Date.now() - (g.lastAt || g.since || 0) > 10 * 60000;
   }
   /* quietly back to the owner (after a reload, before he speaks up by himself); returns the guest who left */
@@ -3870,7 +3911,7 @@
     var c = document.getElementById("whoChip"), g = guest();
     if (!c) return;
     c.classList.toggle("on", !!g);
-    c.textContent = g ? "Kalbasi: " + guestLabel(g) + " · grįžtu aš ✕" : "";
+    c.textContent = g ? "Kalbasi: " + (g.party ? "svečiai" + (g.name && g.name !== "svečias" ? " (" + g.name + ")" : "") : guestLabel(g)) + " · grįžtu aš ✕" : "";
   }
   function setGuest(g) {
     mem.speaker = g; renderWho(); touched = true; persist("memory");
@@ -3898,6 +3939,7 @@
         lastAt: Date.now(),
         start: prev.start != null ? prev.start : Math.max(0, mem.history.length - 2)
       };
+      if (prev.party) g.party = true;
       setGuest(g);
       return { speaker: "guest", name: g.name, relation: g.rel, note: g.name === "svečias" ? "Vardo nežinai: paklausk." : "" };
     }
@@ -4770,6 +4812,7 @@
   function ask(question, alts) {
     if (!question) return;
     /* sent by hand while the mic was still open: close it, and what it still hears is not sent again */
+    micHold = false;
     if (listening && dict) { dropDictation = true; clearTimeout(silenceT); dict.stop().catch(noop); }
     lastActivity = Date.now(); nudgeMisses = 0;
     if (busy) {
@@ -4893,18 +4936,16 @@
     }).catch(function (err) { journal("vidus", (err && (err.message || err.code)) || String(err)); fillerTimers.forEach(clearTimeout); busy = false; sendBtn.disabled = false; setState("idle"); });
   }
 
-  /* text dictated with the keyboard's or the system's microphone is sent after a pause */
+  /* text dictated with the keyboard's microphone is sent by the arrow, not by a pause: a pause to think in the middle
+     of a sentence sent half of it. Only "hands-free" still sends after a pause, by his choice. */
   var typeT = null;
-  /* inside claude.ai without its own dictation he is spoken to through the phone keyboard's microphone:
-     then a pause sends what was said, as the mic would */
-  function keyboardVoice() { return !!window.__inClaude && !dict; }
   input.addEventListener("input", function () {
     lastActivity = Date.now();
     clearTimeout(typeT);
-    if (!(settings.handsfree || keyboardVoice()) || listening) return;
+    if (!settings.handsfree || listening) return;
     typeT = setTimeout(function () {
       /* while he is still answering, ask() keeps it in line and answers right after */
-      if ((settings.handsfree || keyboardVoice()) && !listening && input.value.trim()) ask(input.value.trim());
+      if (settings.handsfree && !listening && input.value.trim()) ask(input.value.trim());
     }, 2500);
   });
 

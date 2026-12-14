@@ -1,0 +1,154 @@
+"""The mic: tap, speak (pauses included), tap again to send. A pause must never send half a sentence.
+Also: the keyboard's microphone in claude.ai is sent with the arrow, not by a pause,
+and "Duodu pakalbėti kitiems" hands the talk to guests until the owner taps the chip."""
+import os, sys
+from playwright.sync_api import sync_playwright
+
+SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "index.html")
+URL = "file:///" + SRC.replace("\\", "/")
+
+BASE = r"""
+(function () {
+  var store = {}; window.__calls = [];
+  function snap(p) { var d = store[p]; return { id: p.split('/').pop(), exists: !!d, data: function () { return d ? JSON.parse(JSON.stringify(d)) : undefined; } }; }
+  var db = { doc: function (p) { return { id: p.split('/').pop(), path: p,
+    get: function () { return Promise.resolve(snap(p)); },
+    set: function (b) { store[p] = JSON.parse(JSON.stringify(b)); return Promise.resolve(); },
+    update: function (b) { store[p] = Object.assign({}, store[p] || {}, b); return Promise.resolve(); },
+    delete: function () { delete store[p]; return Promise.resolve(); } }; } };
+  function sample(input, o) {
+    o = o || {};
+    if (typeof input === 'string') return Promise.resolve({ text: 'Mhm.', truncated: false });
+    if (o.tools && o.tools.length) window.__calls.push({ input: input });
+    var text = 'Supratau.'; if (o.onText) o.onText({ text: text, delta: text });
+    return Promise.resolve({ text: text, truncated: false });
+  }
+  sample.limits = function () { return Promise.resolve({ maxPromptBytes: 262144, tools: { maxCount: 20 } }); };
+  var tts = { speak: function () { return Promise.resolve(); }, add: function () { return Promise.resolve(); }, stop: function () {}, onState: function () {}, onLine: function () {}, onPosition: function () {}, pause: function () {}, resume: function () {}, setRate: function () {} };
+  var user = { id: function () { return Promise.resolve('u_testas'); }, isOwner: function () { return Promise.resolve(true); } };
+  /* a dictation like the phone's: it ends by itself at every pause in speech */
+  var cbP = function () {}, cbF = function () {}, cbS = function () {};
+  window.__starts = 0;
+  var dict = DICT_ON ? {
+    onPartial: function (f) { cbP = f; }, onFinal: function (f) { cbF = f; }, onState: function (f) { cbS = f; },
+    start: function () { window.__starts++; setTimeout(function () { cbS({ state: 'listening' }); }, 10); return Promise.resolve(); },
+    stop: function () { setTimeout(function () { cbS({ state: 'idle', reason: 'stopped' }); }, 10); return Promise.resolve(); },
+    active: function () { return false; }
+  } : null;
+  var lastPart = '';
+  window.__say = function (t) { lastPart = t; cbP({ text: t, alts: [] }); };
+  /* at a pause the phone settles the words it heard, then stops */
+  window.__pause = function () { if (lastPart) cbF({ text: lastPart }); lastPart = ''; cbS({ state: 'idle', reason: 'stopped' }); };
+  window.__micSafety = 1500;
+  window.claude = { use: function (n) { return new Promise(function (r) { setTimeout(function () {
+    r(n === 'sample' ? sample : n === 'db' ? db : n === 'user' ? user : n === 'tts' ? tts : n === 'dictation' ? dict : null); }, 20); }); } };
+})();
+"""
+
+results = []
+
+
+def check(name, ok, info=""):
+    results.append((name, bool(ok)))
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else "  <<" + str(info)[:300] + ">>"))
+
+
+def open_page(b, dict_on):
+    ctx = b.new_context()
+    ctx.route(lambda u: u.startswith("https://fonts.googleapis.com/") or u.startswith("https://fonts.gstatic.com/"), lambda r: r.abort())
+    ctx.add_init_script(BASE.replace("DICT_ON", "true" if dict_on else "false"))
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(URL)
+    page.evaluate("() => localStorage.setItem('asist.v2', JSON.stringify({settings: {user: 'Dalius', voiceOn: false, narrate: false, ambient: false, nudge: 'off', muse: false, dayMood: false}, mem: {notes: [], history: []}}))")
+    page.reload()
+    page.wait_for_timeout(700)
+    return ctx, page
+
+
+def sent(page):
+    return [c["input"][-1]["content"] for c in page.evaluate("() => window.__calls")]
+
+
+errors = []
+with sync_playwright() as pw:
+    b = pw.chromium.launch(**({"executable_path": r"C:\Program Files\Google\Chrome\Application\chrome.exe"} if os.path.exists(r"C:\Program Files\Google\Chrome\Application\chrome.exe") else {}), headless=True)
+
+    # 1. tap, speak, pause, speak on, tap again
+    ctx, page = open_page(b, True)
+    page.locator("#mic").click()
+    page.wait_for_timeout(100)
+    page.evaluate("() => window.__say('aš noriu tau papasakoti')")
+    page.evaluate("() => window.__pause()")
+    page.wait_for_timeout(400)
+    check("a pause does not send half a sentence", not sent(page), sent(page))
+    check("still listening after the pause (green)", page.evaluate("() => document.getElementById('mic').getAttribute('aria-pressed')") == "true")
+    check("the phone's recognizer was started again", page.evaluate("() => window.__starts") >= 2, page.evaluate("() => window.__starts"))
+    page.evaluate("() => window.__say('apie savo namą')")
+    page.wait_for_timeout(100)
+    check("what he says is visible in the field", page.input_value("#text") == "aš noriu tau papasakoti apie savo namą", page.input_value("#text"))
+    page.locator("#mic").click()
+    page.wait_for_timeout(700)
+    s = sent(page)
+    check("second tap sends the whole thing once", len(s) == 1 and "aš noriu tau papasakoti apie savo namą" in s[0], s)
+    check("the mic is off after sending", page.evaluate("() => document.getElementById('mic').getAttribute('aria-pressed')") == "false")
+    notes = page.evaluate("() => Array.from(document.querySelectorAll('.msg.note')).map(n => n.textContent).join(' | ')")
+    check("first use says to tap again when done", "dar kartą" in notes, notes[-200:])
+
+    # 2. forgot to tap: a long silence sends by itself
+    page.wait_for_timeout(300)
+    page.locator("#mic").click()
+    page.wait_for_timeout(100)
+    page.evaluate("() => window.__say('labas vakaras')")
+    page.wait_for_timeout(600)
+    check("not sent while within the safety time", len(sent(page)) == 1)
+    page.wait_for_timeout(1700)
+    s = sent(page)
+    check("long silence sends by itself", len(s) == 2 and "labas vakaras" in s[-1], s)
+
+    # 3. a recognizer that keeps dying at once does not spin forever
+    page.wait_for_timeout(300)
+    page.locator("#mic").click()
+    page.wait_for_timeout(60)
+    page.evaluate("() => window.__say('trumpai')")
+    for _ in range(6):
+        page.evaluate("() => window.__pause()")
+        page.wait_for_timeout(30)
+    page.wait_for_timeout(500)
+    s = sent(page)
+    check("a dying recognizer ends and sends what it heard", len(s) == 3 and "trumpai" in s[-1], s)
+    ctx.close()
+
+    # 4. claude.ai without dictation: the keyboard's mic is sent with the arrow, not by a pause
+    ctx, page = open_page(b, False)
+    check("placeholder says to tap the arrow", "➤" in (page.get_attribute("#text", "placeholder") or ""), page.get_attribute("#text", "placeholder"))
+    page.locator("#text").press_sequentially("labas kaip sekasi", delay=30)
+    page.wait_for_timeout(3500)
+    check("keyboard text is not sent by a pause", not sent(page), sent(page))
+    page.evaluate("() => document.getElementById('form').requestSubmit()")
+    page.wait_for_timeout(600)
+    check("the arrow sends it", len(sent(page)) == 1 and "labas kaip sekasi" in sent(page)[0], sent(page))
+
+    # 5. party: one tap hands the talk to guests; it stays theirs however long the pause, until the chip
+    page.evaluate("() => { document.getElementById('settingsBtn') && document.getElementById('settingsBtn').click(); }")
+    page.wait_for_timeout(200)
+    page.evaluate("() => document.getElementById('guestsNow').click()")
+    page.wait_for_timeout(200)
+    chip = page.evaluate("() => document.getElementById('whoChip').textContent")
+    check("chip shows guests are talking", "svečiai" in chip and "grįžtu aš" in chip, chip)
+    page.evaluate("() => { var m = JSON.parse(JSON.stringify(window.__klaudijusMem ? window.__klaudijusMem() : {})); }")
+    page.evaluate("() => document.getElementById('panel') && (document.getElementById('panel').hidden = true)")
+    page.fill("#text", "Labas, kas tu toks?")
+    page.evaluate("() => document.getElementById('form').requestSubmit()")
+    page.wait_for_timeout(700)
+    first = page.evaluate("() => window.__calls[window.__calls.length - 1].input[0].content")
+    check("guests are kept from his private things", "Neatskleisk svečiui" in first, first[-400:])
+    check("asks who is talking as the phone goes around", "iš rankų į rankas" in first, first[-400:])
+    ctx.close()
+
+    check("no page errors", not errors, errors)
+    b.close()
+
+fails = [n for n, ok in results if not ok]
+print("\n%d/%d passed" % (len(results) - len(fails), len(results)))
+sys.exit(1 if fails else 0)
