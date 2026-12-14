@@ -1732,7 +1732,9 @@
 
   function renderTalk() {
     talk.textContent = "";
-    mem.history.slice(-6).forEach(function (m) {
+    /* while guests have the phone, the screen shows only their own talk: no scrolling up into his */
+    var gp = guest(), from = gp && gp.party ? (gp.start || 0) : 0;
+    mem.history.slice(from).slice(-6).forEach(function (m) {
       if (m.role === "user" && (/^\(tylėjau \d+ min\.\)$/.test(m.content) || /^\(Claude Code baigė darbą:/.test(m.content))) return;
       var mb = addMsg(m.role === "user" ? "you" : "bot", m.content);
       if (m.who) mb.setAttribute("data-who", m.who);
@@ -1822,7 +1824,12 @@
     $("dirtyNote").textContent = "Yra neišsaugotų pakeitimų. Spausk „Išsaugoti“ arba „Atšaukti“.";
     $("savePanel").focus();
   }
-  $("gear").addEventListener("click", openPanel);
+  $("gear").addEventListener("click", function () {
+    /* guests do not open the settings: his memory is shown there */
+    var g = guest();
+    if (g && g.party) { addMsg("note", "Dabar kalbasi svečiai, todėl nustatymai užrakinti. Kai " + ownerName() + " paspaus „grįžtu aš“ viršuje, atsidarys."); return; }
+    openPanel();
+  });
   $("closePanel").addEventListener("click", tryClose);
   $("savePanel").addEventListener("click", savePanel);
   $("cancelPanel").addEventListener("click", cancelPanel);
@@ -1907,8 +1914,11 @@
 
   $("reflectNow").addEventListener("click", function () { maybeReflect(true); });
   $("guestsNow").addEventListener("click", function () {
+    /* changes count only with "Išsaugoti": with unsaved ones, he decides first, nothing is saved or lost for him */
+    if (dirtyFlag) { $("dirtyNote").textContent = "Pirma išsaugok arba atšauk pakeitimus, tada duok pakalbėti kitiems."; $("savePanel").focus(); return; }
     setGuest({ name: "svečias", rel: "", since: Date.now(), lastAt: Date.now(), start: mem.history.length, party: true });
-    tryClose();
+    cancelPanel();
+    renderTalk();
     addMsg("note", "Gerai: dabar kalbuosi su tavo svečiais. Paklausiu, kas kalba, o tavo asmeninių dalykų neišduosiu. Kai vėl kalbėsi pats, paspausk „grįžtu aš“ viršuje.");
   });
   $("sleepNow").addEventListener("click", function () { maybeSleep(true); });
@@ -3947,7 +3957,7 @@
   document.addEventListener("click", function (e) {
     if (e.target && e.target.id === "whoChip" && guest()) {
       var g = guest(); setGuest(null);
-      addMsg("note", "Pokalbis su " + guestLabel(g) + " baigtas. Vėl kalbi tu.");
+      addMsg("note", g.party ? "Svečiai baigė. Vėl kalbi tu." : "Pokalbis su " + guestLabel(g) + " baigtas. Vėl kalbi tu.");
     }
   });
   setTimeout(function () { dropStaleGuest(); renderWho(); }, 0);
