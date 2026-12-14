@@ -728,7 +728,18 @@
          always runs on the cheapest model and never gets web search, whatever model the answers use */
       var bg = !!opts.fast || (opts.modelTier === "quick" && !tools.length && !opts.system);
       /* the nightly review asks for a stronger model (Sonnet, never the dearest one): once a day it is worth it */
-      var body = { model: opts.smart ? "claude-sonnet-5-5" : bg ? "claude-haiku-5-5" : mdl, max_tokens: opts.maxTokens || 1200, messages: msgs };
+      var model = opts.smart ? "claude-sonnet-5-5" : bg ? "claude-haiku-5-5" : mdl;
+      var body = { model: model, max_tokens: opts.maxTokens || 1200, messages: msgs };
+      /* the 5.5 models think before they answer unless told not to, and that thinking is paid out of max_tokens: with a
+         small limit the answer stopped before its first word. Live, from 2026-11-17 on, the summary never ran (no episodes),
+         every reflection came back cut and every sleep "netinkamas atsakymas": learning had stopped without a sound.
+         Background work on Haiku answers straight; Sonnet refuses `disabled` (400), so the nightly review keeps its
+         thinking at medium effort with room for it; a real answer keeps its thinking and gets room too */
+      if (/-5-5/.test(model)) {
+        if (bg && /haiku/.test(model)) body.thinking = { type: "disabled" };
+        else if (opts.smart) { body.output_config = { effort: "medium" }; body.max_tokens = Math.max(body.max_tokens, 12000); }
+        else body.max_tokens = Math.max(body.max_tokens, 4000);
+      }
       if (opts.system) body.system = opts.system;
       var list = tools.map(function (t) {
         return { name: t.name, description: t.description, input_schema: t.inputSchema || { type: "object", properties: {} } };
@@ -1958,6 +1969,12 @@
   /* ---------- self-care: an error journal, a memory health check, a watchdog ---------- */
   /* the journal keeps the last 30 problems and when they happened; repeats within a minute are counted, not repeated */
   var journalT = null;
+  /* the code alone ("api_error") said nothing about why: keep the API's own words too */
+  function errWhy(e) {
+    if (!e) return "nežinoma";
+    var c = e.code || "", m = String(e.message || "").slice(0, 140);
+    return c && m && m !== c ? c + ": " + m : c || m || "nežinoma";
+  }
   function journal(kind, msg) {
     try {
       if (!Array.isArray(mem.journal)) mem.journal = [];
@@ -3062,7 +3079,7 @@
       r.ilgis = /^(zodziai|sakinys|placiau)$/.test(String(o.ilgis)) ? String(o.ilgis) : "";
       if (/^(pavyko|nepavyko)$/.test(String(o.humoras))) noteHumor(String(o.humoras), r.pastaba);
       return r;
-    }).catch(function (e) { journal("skirstytojas", (e && (e.code || e.message)) || "neatsakė"); return null; });
+    }).catch(function (e) { journal("skirstytojas", e ? errWhy(e) : "neatsakė"); return null; });
   }
   /* his reaction to the previous answer, kept with what was asked and answered; a guest's taste does not teach him */
   function noteSignal(kind, why) {
@@ -3672,9 +3689,10 @@
       (foldNow.length ? "\n\nSENI FAKTAI IŠ UŽRAŠŲ (užrašai prisipildė, todėl šie iš jų išimti; išsaugok tai, kas ilgalaikiška, ypač žmones ir datas):\n- " + foldNow.join("\n- ") : "") +
       (talkText ? "\n\nNAUJAS POKALBIO FRAGMENTAS:\n" + talkText : "");
     summarizing = true;
-    sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false }).then(function (res) {
+    sample([{ role: "user", content: prompt }], { modelTier: "quick", cache: false, maxTokens: 2500 }).then(function (res) {
       var txt = ((res && res.text) || "").trim();
-      if (!txt) return;
+      /* an empty answer used to be dropped without a word: the summary then stood still for weeks */
+      if (!txt) { journal("santrauka", "tuščias atsakymas" + (res && res.truncated ? " (nukirsta)" : "")); return; }
       var sm = /###\s*SANTRAUKA\s*\n([\s\S]*?)(?=###\s*EPIZODAI|$)/i.exec(txt), ep = /###\s*EPIZODAI\s*\n([\s\S]*)$/i.exec(txt);
       /* an answer in the old single-block shape is still a summary */
       mem.summary = (sm ? sm[1] : txt).trim().slice(0, 2500);
@@ -3690,7 +3708,8 @@
       }
       renderSummary();
       persist("memory");
-    }).catch(function () {
+    }).catch(function (e) {
+      journal("santrauka", "nepavyko: " + errWhy(e));
       /* nothing is thrown away on a failed try: the next answer tries again; only a runaway history is capped */
       if (mem.history.length > HISTORY_MAX) {
         var cut = mem.history.length - HISTORY_MAX;
@@ -3772,7 +3791,7 @@
       if (them.length > 40) mem.them = them.slice(0, 1800);
       if (self.length > 40 || them.length > 40) { mem.sinceReflect = 0; mem.reflectAt = Date.now(); renderSelf(); renderLife(); persist("memory"); }
       else journal("apmąstymas", "atsakyme nebuvo skyrių AŠ ir JIS" + (res && res.truncated ? " (nukirsta)" : ""));
-    }).catch(function (e) { journal("apmąstymas", "nepavyko: " + ((e && (e.code || e.message)) || "nežinoma")); }).then(function () {
+    }).catch(function (e) { journal("apmąstymas", "nepavyko: " + errWhy(e)); }).then(function () {
       reflecting = false;
       if (btn) { btn.disabled = false; btn.textContent = "Tegul apmąsto dabar"; }
     });
@@ -4700,7 +4719,7 @@
         ". Jei suklydau, pasakyk, ir vėl tai įsiminsiu.");
       touched = true; renderNotes(); renderLife(); persist("memory");
     }).catch(function (e) {
-      journal("miegas", "nepavyko: " + ((e && (e.code || e.message)) || "nežinoma"));
+      journal("miegas", "nepavyko: " + errWhy(e));
       if (/credit balance|billing/i.test(String((e && e.message) || ""))) setAnDown(Date.now() + 20 * 60000);
     }).then(function () {
       sleeping = false;
@@ -4765,8 +4784,14 @@
         .map(function (l) { return l.replace(/^\s*[-•*]\s*/, "").trim(); })
         .filter(function (l) { return l.length > 8 && l.length < 260; }).slice(0, 8);
       if (!lines.length) return;
+      /* the new list replaces every lesson, so a cut list must not: on 2026-12-13 a cut answer left 2 of 9 lessons */
+      if (res && res.truncated) { journal("pamokos", "atsakymas nukirstas, pamokų nekeičiau"); return; }
       /* a lesson reworded keeps its record (how often it was kept or broken) */
       var oldL = mem.notes.filter(function (n) { return n.indexOf("[pamoka]") === 0; }), keep = {};
+      /* lessons the new list leaves out are not lost: kept as "anksčiau", findable like any retired fact */
+      var newSet = lines.map(function (l) { return "[pamoka] " + l; });
+      oldL.forEach(function (o) { if (newSet.indexOf(o) === -1) mem.past.push({ text: o, from: mem.noteT[o] || 0, until: Date.now(), why: "pamokos perrašytos po įvertinimo" }); });
+      if (mem.past.length > PAST_MAX) mem.past = mem.past.slice(-PAST_MAX);
       lines.forEach(function (l) {
         var nk = ltKeys(l), best = null, bh = 1;
         oldL.forEach(function (o) { var h = keyHits(nk, ltKeys(o)); if (h > bh && mem.lessonW[nid(o)]) { bh = h; best = o; } });
