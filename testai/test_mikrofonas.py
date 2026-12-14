@@ -129,11 +129,12 @@ with sync_playwright() as pw:
     page.wait_for_timeout(600)
     check("the arrow sends it", len(sent(page)) == 1 and "labas kaip sekasi" in sent(page)[0], sent(page))
 
-    # 5. party: one tap hands the talk to guests; it stays theirs however long the pause, until the chip
-    page.locator("#gear").click()
-    page.wait_for_timeout(200)
-    page.locator("#guestsNow").click()
+    # 5. party: one tap on the main screen hands the talk to guests; it stays theirs, until the chip
+    check("the guests button is on the main screen", page.locator("#guestsTop").is_visible())
+    page.locator("#guestsTop").click()
     page.wait_for_timeout(300)
+    check("the guests button hides while guests talk", not page.locator("#guestsTop").is_visible())
+    check("his memory in the side panel is hidden from guests", not page.locator("#sideInfo").is_visible() and not page.locator("#tInfo").is_visible())
     chip = page.evaluate("() => document.getElementById('whoChip').textContent")
     check("chip shows guests are talking", "svečiai" in chip and "grįžtu aš" in chip, chip)
     check("settings closed when handed over", page.evaluate("() => document.getElementById('panel').hidden"))
@@ -157,9 +158,15 @@ with sync_playwright() as pw:
     page.locator("#whoChip").click()
     page.wait_for_timeout(200)
     check("the chip gives it back to him", page.evaluate("() => document.getElementById('whoChip').textContent") == "")
+    check("the guests button is back", page.locator("#guestsTop").is_visible())
+    check("the side panel button is back", page.locator("#tInfo").is_visible())
     page.locator("#gear").click()
     page.wait_for_timeout(200)
     check("then the settings open again", not page.evaluate("() => document.getElementById('panel').hidden"))
+    # the same from the settings
+    page.locator("#guestsNow").click()
+    page.wait_for_timeout(300)
+    check("from the settings too: settings close, guests have it", page.evaluate("() => document.getElementById('panel').hidden") and "svečiai" in page.evaluate("() => document.getElementById('whoChip').textContent"))
     ctx.close()
 
     check("no page errors", not errors, errors)

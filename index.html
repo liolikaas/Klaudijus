@@ -93,8 +93,21 @@
   .msg.you::before { content: "Tu: "; color: var(--ice); }
   .msg.you[data-who]::before { content: attr(data-who) ": "; color: var(--violet, #b9a3ff); }
   .who-chip { display: none; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
-    border: 1px solid rgba(185,163,255,0.5); background: rgba(185,163,255,0.14); color: inherit; font: inherit; white-space: nowrap; }
+    border: 1px solid rgba(185,163,255,0.5); background: rgba(185,163,255,0.14); color: inherit; font: inherit; white-space: nowrap;
+    width: auto; height: auto; font-size: 12px; }
   .who-chip.on { display: inline-flex; }
+  /* one tap hands the phone to guests: on the main screen, so he does not have to hunt for it in the settings */
+  .guests-top { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    border: 1px solid rgba(185,163,255,0.5); background: rgba(185,163,255,0.08); color: inherit; font: inherit; font-size: 12px; width: auto; height: auto; }
+  .guests-top svg { width: 16px; height: 16px; }
+  .guests-top[hidden] { display: none; }
+  /* a phone's top bar is narrow: the guests button keeps only its icon, the chip only "grįžtu aš" */
+  @media (max-width: 520px) {
+    .guests-top { width: 34px; height: 34px; padding: 0; justify-content: center; color: #b9a3ff; }
+    .guests-top span, .who-chip .who-long { display: none; }
+  }
+  /* guests never see his memory, goals or thoughts in the side panel */
+  body.party #sideInfo, body.party #tInfo { display: none !important; }
   .msg.bot { font-size: 18px; font-weight: 500; text-wrap: pretty; }
   .fb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -2px 0 10px; font-size: 13px; }
   .fb button { border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.05); color: inherit; border-radius: 999px; padding: 3px 10px; font: inherit; cursor: pointer; opacity: 0.6; }
@@ -348,6 +361,10 @@
     <div class="top">
       <span class="state" aria-live="polite"><i></i><span id="stateText">Laukiu</span></span>
       <button type="button" id="whoChip" class="who-chip" aria-label="Grąžinti pokalbį šeimininkui"></button>
+      <button type="button" id="guestsTop" class="guests-top" aria-label="Duodu pakalbėti kitiems">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"></circle><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"></path><circle cx="17" cy="9" r="2.5"></circle><path d="M16 14.2c2.8.2 5 2.6 5 5.8"></path></svg>
+        <span>Svečiams</span>
+      </button>
       <button type="button" id="tChat" class="small" aria-pressed="true" aria-label="Rodyti arba slėpti pokalbio tekstą">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4V5z"></path></svg>
       </button>
@@ -1913,14 +1930,16 @@
   tick();
 
   $("reflectNow").addEventListener("click", function () { maybeReflect(true); });
-  $("guestsNow").addEventListener("click", function () {
+  $("guestsTop").addEventListener("click", handToGuests);
+  $("guestsNow").addEventListener("click", handToGuests);
+  function handToGuests() {
     /* changes count only with "Išsaugoti": with unsaved ones, he decides first, nothing is saved or lost for him */
-    if (dirtyFlag) { $("dirtyNote").textContent = "Pirma išsaugok arba atšauk pakeitimus, tada duok pakalbėti kitiems."; $("savePanel").focus(); return; }
+    if (!panel.hidden && dirtyFlag) { $("dirtyNote").textContent = "Pirma išsaugok arba atšauk pakeitimus, tada duok pakalbėti kitiems."; $("savePanel").focus(); return; }
     setGuest({ name: "svečias", rel: "", since: Date.now(), lastAt: Date.now(), start: mem.history.length, party: true });
-    cancelPanel();
+    if (!panel.hidden) cancelPanel();
     renderTalk();
     addMsg("note", "Gerai: dabar kalbuosi su tavo svečiais. Paklausiu, kas kalba, o tavo asmeninių dalykų neišduosiu. Kai vėl kalbėsi pats, paspausk „grįžtu aš“ viršuje.");
-  });
+  }
   $("sleepNow").addEventListener("click", function () { maybeSleep(true); });
   $("clearSelf").addEventListener("click", function () {
     mem.self = ""; mem.them = ""; mem.sinceReflect = 0; mem.reflectAt = 0; mem.wipedAt = Date.now(); touched = true; renderSelf(); persist("memory");
@@ -3921,7 +3940,15 @@
     var c = document.getElementById("whoChip"), g = guest();
     if (!c) return;
     c.classList.toggle("on", !!g);
-    c.textContent = g ? "Kalbasi: " + (g.party ? "svečiai" + (g.name && g.name !== "svečias" ? " (" + g.name + ")" : "") : guestLabel(g)) + " · grįžtu aš ✕" : "";
+    var gt = document.getElementById("guestsTop");
+    if (gt) gt.hidden = !!g;
+    c.textContent = "";
+    if (g) {
+      var lg = document.createElement("span"); lg.className = "who-long";
+      lg.textContent = "Kalbasi: " + (g.party ? "svečiai" + (g.name && g.name !== "svečias" ? " (" + g.name + ")" : "") : guestLabel(g)) + " · ";
+      c.appendChild(lg); c.appendChild(document.createTextNode("grįžtu aš ✕"));
+    }
+    document.body.classList.toggle("party", !!(g && g.party));
   }
   function setGuest(g) {
     mem.speaker = g; renderWho(); touched = true; persist("memory");
@@ -3955,7 +3982,7 @@
     }
   };
   document.addEventListener("click", function (e) {
-    if (e.target && e.target.id === "whoChip" && guest()) {
+    if (e.target && e.target.closest && e.target.closest("#whoChip") && guest()) {
       var g = guest(); setGuest(null);
       addMsg("note", g.party ? "Svečiai baigė. Vėl kalbi tu." : "Pokalbis su " + guestLabel(g) + " baigtas. Vėl kalbi tu.");
     }
