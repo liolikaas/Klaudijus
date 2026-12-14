@@ -1,4 +1,5 @@
-"""The mic: tap, speak (pauses included), tap again to send. A pause must never send half a sentence.
+"""The mic: a plain on/off button. Tap: it listens; a pause, a tap or a long silence switches it off, the words stay in the
+field, another tap adds more, the arrow sends. It never sends and never switches itself back on (that blinked, 2026-12-14).
 Also: the keyboard's microphone in claude.ai is sent with the arrow, not by a pause,
 and "Duodu pakalbėti kitiems" hands the talk to guests until the owner taps the chip."""
 import os, sys
@@ -74,40 +75,52 @@ errors = []
 with sync_playwright() as pw:
     b = pw.chromium.launch(**({"executable_path": r"C:\Program Files\Google\Chrome\Application\chrome.exe"} if os.path.exists(r"C:\Program Files\Google\Chrome\Application\chrome.exe") else {}), headless=True)
 
-    # 1. tap, speak, pause, speak on, tap again
+    # 1. tap, speak, pause: the mic simply stops, nothing is sent, the words stay; tap again adds; the arrow sends
     ctx, page = open_page(b, True)
+    mic = lambda: page.evaluate("() => document.getElementById('mic').getAttribute('aria-pressed')")
     page.locator("#mic").click()
     page.wait_for_timeout(100)
+    check("a tap switches the mic on", mic() == "true", mic())
     page.evaluate("() => window.__say('aš noriu tau papasakoti')")
     page.evaluate("() => window.__pause()")
     page.wait_for_timeout(400)
-    check("a pause does not send half a sentence", not sent(page), sent(page))
-    check("still listening after the pause (green)", page.evaluate("() => document.getElementById('mic').getAttribute('aria-pressed')") == "true")
-    check("the phone's recognizer was started again", page.evaluate("() => window.__starts") >= 2, page.evaluate("() => window.__starts"))
+    check("a pause does not send anything", not sent(page), sent(page))
+    check("after the pause the mic is plainly off (no blinking back on)", mic() == "false", mic())
+    check("the recognizer was not restarted by itself", page.evaluate("() => window.__starts") == 1, page.evaluate("() => window.__starts"))
+    check("the words stay in the field", page.input_value("#text") == "aš noriu tau papasakoti", page.input_value("#text"))
+    notes = page.evaluate("() => Array.from(document.querySelectorAll('.msg.note')).map(n => n.textContent).join(' | ')")
+    check("first time it says: send with the arrow or tap to add", "➤" in notes and "pridėti" in notes, notes[-200:])
+    page.locator("#mic").click()
+    page.wait_for_timeout(100)
+    check("tap again: listening again", mic() == "true", mic())
     page.evaluate("() => window.__say('apie savo namą')")
     page.wait_for_timeout(100)
-    check("what he says is visible in the field", page.input_value("#text") == "aš noriu tau papasakoti apie savo namą", page.input_value("#text"))
+    check("new words are added after the old ones", page.input_value("#text") == "aš noriu tau papasakoti apie savo namą", page.input_value("#text"))
     page.locator("#mic").click()
+    page.wait_for_timeout(400)
+    check("a tap while listening switches it off", mic() == "false", mic())
+    check("...and does not send", not sent(page), sent(page))
+    page.wait_for_timeout(600)
+    check("it stays off (no restart after the tap)", mic() == "false" and page.evaluate("() => window.__starts") == 2, (mic(), page.evaluate("() => window.__starts")))
+    page.evaluate("() => document.getElementById('form').requestSubmit()")
     page.wait_for_timeout(700)
     s = sent(page)
-    check("second tap sends the whole thing once", len(s) == 1 and "aš noriu tau papasakoti apie savo namą" in s[0], s)
-    check("the mic is off after sending", page.evaluate("() => document.getElementById('mic').getAttribute('aria-pressed')") == "false")
-    notes = page.evaluate("() => Array.from(document.querySelectorAll('.msg.note')).map(n => n.textContent).join(' | ')")
-    check("first use says to tap again when done", "dar kartą" in notes, notes[-200:])
+    check("the arrow sends the whole thing once", len(s) == 1 and "aš noriu tau papasakoti apie savo namą" in s[0], s)
+    tips = page.evaluate("() => Array.from(document.querySelectorAll('.msg.note')).filter(n => n.textContent.indexOf('➤') !== -1).length")
+    check("the tip is said only once", tips == 1, tips)
 
-    # 2. forgot to tap: a long silence sends by itself
-    page.wait_for_timeout(300)
+    # 2. forgot to tap: a long silence switches the mic off, but sends nothing
     page.locator("#mic").click()
     page.wait_for_timeout(100)
     page.evaluate("() => window.__say('labas vakaras')")
-    page.wait_for_timeout(600)
-    check("not sent while within the safety time", len(sent(page)) == 1)
-    page.wait_for_timeout(1700)
-    s = sent(page)
-    check("long silence sends by itself", len(s) == 2 and "labas vakaras" in s[-1], s)
+    page.wait_for_timeout(2300)
+    check("long silence switches the mic off", mic() == "false", mic())
+    check("...and does not send", len(sent(page)) == 1, sent(page))
+    check("...and the words wait in the field", page.input_value("#text") == "labas vakaras", page.input_value("#text"))
 
-    # 3. a recognizer that keeps dying at once does not spin forever
-    page.wait_for_timeout(300)
+    # 3. a recognizer that keeps dying does not spin: one start per tap
+    page.fill("#text", "")
+    n0 = page.evaluate("() => window.__starts")
     page.locator("#mic").click()
     page.wait_for_timeout(60)
     page.evaluate("() => window.__say('trumpai')")
@@ -115,8 +128,8 @@ with sync_playwright() as pw:
         page.evaluate("() => window.__pause()")
         page.wait_for_timeout(30)
     page.wait_for_timeout(500)
-    s = sent(page)
-    check("a dying recognizer ends and sends what it heard", len(s) == 3 and "trumpai" in s[-1], s)
+    check("a dying recognizer is not restarted again and again", page.evaluate("() => window.__starts") == n0 + 1, page.evaluate("() => window.__starts") - n0)
+    check("...nothing sent, words kept", len(sent(page)) == 1 and page.input_value("#text") == "trumpai", (sent(page), page.input_value("#text")))
     ctx.close()
 
     # 4. claude.ai without dictation: the keyboard's mic is sent with the arrow, not by a pause

@@ -2392,10 +2392,10 @@
      was heard is kept. Only a long silence (MIC_SAFETY) ends it by itself, in case he forgot to tap.
      Hands-free listening that opens by itself after an answer keeps sending at a pause: nobody taps there. */
   var silenceT = null, autoBlocked = false, heardAlts = [];
-  var MIC_SAFETY = window.__micSafety || 15000, micHold = false, holdEnds = [], micTipShown = false;
+  var MIC_SAFETY = window.__micSafety || 15000, micHold = false, micTipShown = false;
   function armSilence(ms) {
     clearTimeout(silenceT);
-    silenceT = setTimeout(function () { micHold = false; if (listening && dict) dict.stop().catch(noop); }, ms);
+    silenceT = setTimeout(function () { if (listening && dict) dict.stop().catch(noop); }, ms);
   }
 
   /* fallback: the browser's own speech recognition, where the frame lets it run */
@@ -2455,7 +2455,6 @@
     }
     micBtn.hidden = false;
     var settled = "";
-    var resuming = false;
     d.onPartial(function (e) {
       if (dropDictation) return;
       input.value = (settled + " " + e.text).trim();
@@ -2469,27 +2468,29 @@
       armSilence(micHold ? MIC_SAFETY : 1500);
     });
     d.onState(function (e) {
+      /* a late "stopped" from the phone after the mic is already off must not send what waits in the field */
+      if (e.state === "idle" && !listening) return;
       if (e.state === "listening") {
-        if (resuming) { resuming = false; return; }
-        listening = true; settled = ""; heardAlts = []; dropDictation = false;
+        /* a tapped mic adds to what is already in the field (tap again after a pause to go on) */
+        listening = true; settled = micHold ? input.value.trim() : ""; heardAlts = []; dropDictation = false;
         micBtn.setAttribute("aria-pressed", "true");
-        setStatus("stMic", true, micHold ? "Mikrofonas: klausau, baigęs spausk dar kartą" : "Mikrofonas: klausau");
+        setStatus("stMic", true, "Mikrofonas: klausau");
         setState("listening");
         armSilence(micHold ? MIC_SAFETY : 12000);
-        if (micHold && !micTipShown) { micTipShown = true; addMsg("note", "Kalbėk kiek reikia, pauzės netrukdo. Kai baigsi, spausk mikrofoną dar kartą."); }
       } else if (e.state === "idle" && micHold && !dropDictation && !(e.reason && /^(unavailable|not_granted|upstream_error|rate_limited)$/.test(e.reason))) {
-        /* the phone stopped at a pause, but he has not tapped yet: keep what was heard and listen on.
-           Four stops within 4 seconds means the recognizer cannot go on: then it ends like a tap. */
-        var now = Date.now();
-        holdEnds = holdEnds.filter(function (t) { return now - t < 4000; }).concat([now]);
-        settled = input.value.trim();
-        if (holdEnds.length < 4) {
-          resuming = true;
-          d.start().catch(function () { resuming = false; micHold = false; d.stop().catch(noop); finishIdle(e); });
-          return;
-        }
+        /* a tapped mic never sends and never switches itself back on: on 2026-12-14 restarting the phone's recognizer at
+           every pause made the mic blink on and off, and a tap that fell into a restart left it listening while it showed off.
+           Now it simply stops (a pause, a tap or a long silence), the words stay in the field, the arrow sends them,
+           and another tap on the mic adds more */
         micHold = false;
-        finishIdle(e);
+        listening = false;
+        clearTimeout(silenceT);
+        micBtn.setAttribute("aria-pressed", "false");
+        if (state === "listening") setState("idle");
+        if (input.value.trim()) {
+          setStatus("stMic", true, "Mikrofonas: išjungtas. Siųsk ➤ arba spausk mikrofoną ir kalbėk toliau");
+          if (!micTipShown) { micTipShown = true; addMsg("note", "Tekstas laukelyje. Siųsk rodykle ➤, o jei nori pridėti, spausk mikrofoną ir kalbėk toliau."); }
+        } else setStatus("stMic", false, "Mikrofonas: nieko neišgirdau. Patikrink, ar naršyklėje pasirinktas tinkamas mikrofonas ir ar jis neužtildytas");
       } else if (e.state === "idle") finishIdle(e);
       else {
         setStatus("stMic", true, "Mikrofonas: " + e.state + (e.reason ? " (" + e.reason + ")" : ""));
@@ -2537,9 +2538,9 @@
     if (!dict || listening) return;
     if (!auto) stopSpeaking();
     lastActivity = Date.now();
-    input.value = "";
-    /* a tap holds the mic open until the next tap; "hands-free" listening (auto) still ends at a pause, as before */
-    micHold = !auto; holdEnds = [];
+    /* a tap adds to what is already written; "hands-free" listening (auto) starts clean and sends at a pause, as before */
+    if (auto) input.value = "";
+    micHold = !auto;
     setStatus("stMic", true, "Mikrofonas: jungiu… jei naršyklė klausia leidimo, patvirtink");
     dict.start().catch(function (err) {
       micHold = false;
@@ -2559,8 +2560,8 @@
 
   micBtn.addEventListener("click", function () {
     if (!dict) { micToldOnce = {}; micTrouble(window.__inClaude ? "unavailable" : "not_granted"); return; }
-    /* the second tap: done speaking, send it */
-    if (listening) { micHold = false; dict.stop().catch(noop); return; }
+    /* a tap while listening switches the mic off; what was heard stays in the field for the arrow */
+    if (listening) { dict.stop().catch(noop); return; }
     startListening(false);
   });
 
