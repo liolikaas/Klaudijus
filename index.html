@@ -720,7 +720,7 @@
     var tools = opts.tools || [];
     var msgs = (typeof messages === "string" ? [{ role: "user", content: messages }] : messages)
       .map(function (m) { return { role: m.role, content: m.content }; });
-    var rounds = 0, earlier = "";
+    var rounds = 0, earlier = "", retried = false, forceText = false;
     function call() {
       var mdl = K.anModel || "claude-haiku-5-5";
       if (opts.boost && /haiku/.test(mdl)) mdl = "claude-sonnet-5-5";
@@ -738,7 +738,10 @@
       if (/-5-5/.test(model)) {
         if (bg && /haiku/.test(model)) body.thinking = { type: "disabled" };
         else if (opts.smart) { body.output_config = { effort: "medium" }; body.max_tokens = Math.max(body.max_tokens, 12000); }
-        else body.max_tokens = Math.max(body.max_tokens, 4000);
+        /* a cap costs nothing until used: Sonnet on a heavy, personal message thought past 4000 and answered nothing */
+        else body.max_tokens = Math.max(body.max_tokens, /sonnet/.test(model) ? 12000 : 6000);
+        /* the answer came back empty because thinking used all the room: once more, thinking briefly */
+        if (retried && !bg) { body.output_config = { effort: "low" }; body.max_tokens = Math.max(body.max_tokens, 16000); }
       }
       if (opts.system) body.system = opts.system;
       var list = tools.map(function (t) {
@@ -748,6 +751,8 @@
       var withSearch = !opts.fast && (!!opts.search || (!bg && tools.length > 0)) && window.__canSearch();
       if (withSearch) list.push({ type: "web_search_20250305", name: "web_search", max_uses: 2 });
       if (list.length) body.tools = list;
+      /* three rounds of tools are enough: now he answers in words */
+      if (forceText && list.length) body.tool_choice = { type: "none" };
       /* a stalled request (a phone between networks) must not keep him "thinking" forever */
       var ctl = new AbortController(), timedOut = false;
       var tm = setTimeout(function () { timedOut = true; ctl.abort(); }, withSearch ? 90000 : 60000);
@@ -778,8 +783,9 @@
         }
         var text = "", uses = [];
         (x.d.content || []).forEach(function (b) { if (b.type === "text") text += b.text; else if (b.type === "tool_use") uses.push(b); });
-        if (x.d.stop_reason === "tool_use" && uses.length && rounds < 3) {
+        if (x.d.stop_reason === "tool_use" && uses.length && rounds < 4) {
           rounds++; earlier += text;
+          if (rounds >= 3) forceText = true;
           msgs.push({ role: "assistant", content: x.d.content });
           return Promise.all(uses.map(function (u) {
             var t = tools.filter(function (tt) { return tt.name === u.name; })[0];
@@ -790,6 +796,8 @@
             });
           })).then(function (results) { msgs.push({ role: "user", content: results }); return call(); });
         }
+        var spoke = (text + earlier).replace(/<mintys>[\s\S]*?(<\/mintys>|$)/gi, "").replace(/\[(joy|calm|serious|wow|care)\]/gi, "").trim();
+        if (!spoke && x.d.stop_reason === "max_tokens" && !retried && !bg) { retried = true; return call(); }
         if (x.d.stop_reason === "pause_turn" && rounds < 3) {
           rounds++; earlier += text;
           msgs.push({ role: "assistant", content: x.d.content });
@@ -810,7 +818,7 @@
           text = (useTag ? useTag + " " : "") + body.trim();
         }
         if (opts.onText) opts.onText({ text: text, delta: text });
-        return { text: text, truncated: x.d.stop_reason === "max_tokens" };
+        return { text: text, truncated: x.d.stop_reason === "max_tokens", stop: x.d.stop_reason || "" };
       });
     }
     return call();
@@ -2409,11 +2417,13 @@
         return new Promise(function (res, rej) {
           try {
             var started = false;
-            rec = new SR(); rec.lang = "lt-LT"; rec.interimResults = true; rec.maxAlternatives = 3; rec.continuous = !/Android/i.test(navigator.userAgent);
+            rec = new SR(); rec.lang = "lt-LT"; rec.interimResults = true; rec.maxAlternatives = 3; rec.continuous = true;
             rec.onstart = function () { started = true; cbS({ state: "listening" }); res(); };
             rec.onerror = function (e) {
               if (!started) rej({ code: e.error === "not-allowed" || e.error === "service-not-allowed" ? "not_granted" : e.error });
             };
+            /* continuous on Android too: with it off, the phone ended the recognizer at the first pause and only one sentence
+               of a longer thought was written (2026-12-18). Android repeats earlier words in its results; onresult below cleans that */
             rec.onend = function () { if (started) cbS({ state: "idle", reason: "stopped" }); };
             rec.onresult = function (e) {
               /* rebuild the whole phrase every time: Android repeats words when pieces are appended */
@@ -4963,13 +4973,20 @@
         captionEl.textContent = bubble.textContent;
       }
       if (answer) mem.history.push({ role: "assistant", content: shownAnswer, t: Date.now() });
-      else mem.history.pop();
+      else {
+        mem.history.pop();
+        /* say why, so the journal shows it next time; and his words are not lost: one tap on the arrow sends them again */
+        journal("atsakymas", "tuščias atsakymas" + (res && res.stop ? " (" + res.stop + ")" : "") + ((res && res.text) ? ", buvo tik mintys" : ""));
+        if (!input.value.trim() && !listening) input.value = question;
+        { bubble.textContent = "Negavau atsakymo. Tavo žodžiai vėl laukelyje, spausk ➤ ir bandysiu dar kartą."; captionEl.textContent = bubble.textContent; }
+      }
       if (answer) { mem.sinceReflect = (mem.sinceReflect || 0) + 1; mem.sinceCur = (mem.sinceCur || 0) + 1; coUse(question, answer); }
       persist("memory");
       maybeSummarize();
       setTimeout(function () { maybeReflect(false); }, 4000);
     }).catch(function (err) {
       mem.history.pop();
+      if (!input.value.trim() && !listening) input.value = question;
       bubble.className = "msg err";
       var code = err && err.code, emsg = String((err && err.message) || "");
       journal("atsakymas", (code || "klaida") + (emsg ? ": " + emsg : ""));
